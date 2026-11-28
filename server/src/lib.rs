@@ -1,6 +1,7 @@
 //! SyncTube server: authoritative room state, never touches audio.
 
 mod conn;
+mod radio;
 mod room;
 pub mod strings;
 
@@ -39,9 +40,10 @@ pub struct Config {
     pub idle_timeout: Duration,
     /// Max members per room.
     pub max_members: usize,
-    /// Radio: how long a member gets to answer `RadioRequest` before the
-    /// server asks the next one.
+    /// Radio: longest wait for the members' answers to a `RadioRequest`.
     pub radio_timeout: Duration,
+    /// Radio: after the first useful answer, how much longer the others get.
+    pub radio_gather: Duration,
 }
 
 impl Default for Config {
@@ -57,6 +59,7 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(70),
             max_members: 50,
             radio_timeout: Duration::from_secs(30),
+            radio_gather: Duration::from_secs(8),
         }
     }
 }

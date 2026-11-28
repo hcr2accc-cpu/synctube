@@ -1,6 +1,7 @@
 // The user's own playlists, what they listened to, and the picking and ranking
-// of recommendations. Mirrors client/src/library.rs. Everything stays on this
-// phone (playlists.json and history.json); no network here.
+// of recommendations and radio suggestions. Mirrors client/src/library.rs.
+// Everything stays on this phone (playlists.json, history.json, mixes.json);
+// no network here.
 package rs.synctube
 
 import kotlinx.serialization.KSerializer
@@ -44,9 +45,13 @@ data class Heard(
     @SerialName("duration_ms") val durationMs: Long? = null,
     val plays: Int = 0,
     @SerialName("own_plays") val ownPlays: Int = 0,
-    /** Taste score as of [lastUnix]; halves every 14 days. */
+    /** Taste score as of [lastUnix]; halves every 14 days. Below zero when the user rather skips it. */
     val score: Double = 0.0,
     @SerialName("last_unix") val lastUnix: Long = 0,
+    /** Times this user skipped it right away. */
+    val skips: Int = 0,
+    /** Lower-cased channel, once a mix told it. */
+    val channel: String? = null,
 ) {
     fun scoreAt(now: Long): Double =
         score * 0.5.pow((now - lastUnix).coerceAtLeast(0).toDouble() / Library.HALF_LIFE_SECS)
@@ -57,6 +62,13 @@ data class Recs(@SerialName("at_unix") val atUnix: Long = 0, val items: List<Son
 
 @Serializable
 data class History(val songs: Map<String, Heard> = emptyMap(), val recs: Recs = Recs())
+
+/** A YouTube mix as it was looked up. */
+@Serializable
+data class CachedMix(@SerialName("at_unix") val atUnix: Long = 0, val songs: List<Song> = emptyList())
+
+@Serializable
+data class Mixes(val mixes: Map<String, CachedMix> = emptyMap())
 
 /** A song to look for similar ones to, and how much it counts. */
 data class Seed(val song: Song, val weight: Double)
@@ -85,15 +97,19 @@ sealed class SaveItem {
 class Library private constructor(
     playlists: List<Playlist>,
     history: History,
+    mixes: Mixes,
     private val playlistsFile: File?,
     private val historyFile: File?,
+    private val mixesFile: File?,
 ) {
     /** Nothing is ever saved. */
-    constructor() : this(emptyList(), History(), null, null)
+    constructor() : this(emptyList(), History(), Mixes(), null, null, null)
 
     var playlists: List<Playlist> = playlists
         private set
     var history: History = history
+        private set
+    var mixes: Mixes = mixes
         private set
 
     val recs: List<Song> get() = history.recs.items
@@ -180,21 +196,86 @@ class Library private constructor(
             durationMs = song.durationMs ?: h.durationMs,
             plays = h.plays + 1,
             ownPlays = h.ownPlays + if (own) 1 else 0,
+            skips = h.skips,
+            channel = song.channel?.lowercase() ?: h.channel,
             score = h.scoreAt(now) + if (own) HEARD_OWN else HEARD,
             lastUnix = now,
         )
-        if (songs.size > MAX_HISTORY) {
-            // The weakest ones are forgotten.
-            val scores = songs.values.map { it.scoreAt(now) }.sorted()
-            val cut = scores[scores.size - MAX_HISTORY * 9 / 10]
-            songs.values.retainAll { it.scoreAt(now) >= cut }
-        }
+        trim(songs, now)
         history = history.copy(songs = songs)
+    }
+
+    /** This user skipped the song right away: it counts against it (and a little against its channel). */
+    fun recordSkip(song: Song, now: Long) {
+        val h = history.songs[song.youtubeId] ?: Heard()
+        val songs = HashMap(history.songs)
+        songs[song.youtubeId] = h.copy(
+            title = h.title.ifEmpty { song.title },
+            durationMs = song.durationMs ?: h.durationMs,
+            skips = h.skips + 1,
+            channel = song.channel?.lowercase() ?: h.channel,
+            score = h.scoreAt(now) - SKIP_PENALTY,
+            lastUnix = now,
+        )
+        trim(songs, now)
+        history = history.copy(songs = songs)
+    }
+
+    private fun trim(songs: HashMap<String, Heard>, now: Long) {
+        if (songs.size <= MAX_HISTORY) return
+        // The weakest ones are forgotten.
+        val scores = songs.values.map { it.scoreAt(now) }.sorted()
+        val cut = scores[scores.size - MAX_HISTORY * 9 / 10]
+        songs.values.retainAll { it.scoreAt(now) >= cut }
+    }
+
+    /** The user rather skips it. */
+    fun disliked(youtubeId: String, now: Long): Boolean =
+        history.songs[youtubeId]?.let { it.skips > 0 && it.scoreAt(now) < 0.0 } ?: false
+
+    /** Taste per channel: the scores of the songs heard from it. */
+    private fun channelTaste(now: Long): Map<String, Double> {
+        val out = HashMap<String, Double>()
+        for (h in history.songs.values) h.channel?.let { out[it] = (out[it] ?: 0.0) + h.scoreAt(now) }
+        return out
+    }
+
+    /** Learns the channels of heard songs from what a mix lists. True when something changed. */
+    fun learnChannels(songs: List<Song>): Boolean {
+        var out: HashMap<String, Heard>? = null
+        for (s in songs) {
+            val c = s.channel ?: continue
+            val h = (out ?: history.songs)[s.youtubeId] ?: continue
+            if (h.channel != null) continue
+            if (out == null) out = HashMap(history.songs)
+            out[s.youtubeId] = h.copy(channel = c.lowercase())
+        }
+        out?.let { history = history.copy(songs = it) }
+        return out != null
+    }
+
+    /** A mix looked up not long ago. */
+    fun cachedMix(youtubeId: String, now: Long): List<Song>? =
+        mixes.mixes[youtubeId]?.takeIf { it.atUnix <= now && now - it.atUnix < MIX_TTL_SECS }?.songs
+
+    /** Keeps a mix for later (the oldest ones go beyond [MAX_MIXES]). */
+    fun storeMix(youtubeId: String, songs: List<Song>, now: Long) {
+        learnChannels(songs)
+        val m = HashMap(mixes.mixes)
+        m[youtubeId] = CachedMix(now, songs)
+        m.values.retainAll { it.atUnix <= now && now - it.atUnix < MIX_TTL_SECS }
+        if (m.size > MAX_MIXES) {
+            val ages = m.values.map { it.atUnix }.sorted()
+            val cut = ages[ages.size - MAX_MIXES]
+            m.values.retainAll { it.atUnix >= cut }
+        }
+        mixes = Mixes(m)
     }
 
     /** Forgets what was listened to (and the recommendations made from it). */
     fun clearHistory() {
         history = History()
+        mixes = Mixes()
     }
 
     fun setRecs(items: List<Song>, now: Long) {
@@ -250,8 +331,9 @@ class Library private constructor(
         for (t in queue) skip(t.youtubeId, t.title)
         for (p in playlists) for (t in p.tracks) skip(t.youtubeId, t.title)
         for (s in seeds) skip(s.song.youtubeId, s.song.title)
-        for ((id, h) in history.songs) if (now - h.lastUnix < RECENT_SECS) skip(id, h.title)
+        for ((id, h) in history.songs) if (now - h.lastUnix < RECENT_SECS || disliked(id, now)) skip(id, h.title)
 
+        val taste = channelTaste(now)
         val songs = LinkedHashMap<String, Song>()
         val scores = HashMap<String, Double>()
         for (m in mixes) {
@@ -262,10 +344,67 @@ class Library private constructor(
                 scores[s.youtubeId] = (scores[s.youtubeId] ?: 0.0) + m.weight / (i + 3.0)
             }
         }
+        val perChannel = HashMap<String, Int>()
         return songs.values
-            .sortedWith(compareByDescending<Song> { scores.getValue(it.youtubeId) }.thenBy { it.youtubeId })
+            .sortedWith(
+                compareByDescending<Song> { scores.getValue(it.youtubeId) * channelFactor(taste, it) }
+                    .thenBy { it.youtubeId },
+            )
             .filter { titles.add(titleKey(it.title)) }
+            .filter { channelRoom(perChannel, it) }
             .take(MAX_RECS)
+    }
+
+    /**
+     * The songs this user suggests for the room's radio, best first, with
+     * scores up to 1000.
+     *
+     * [vibe] are the mixes of the room's songs, [personal] the user's own
+     * (their recommendations and favourites' mixes). A song in both fits the
+     * room and the user and rises most; one only the room's mixes have still
+     * fits; one only the user likes comes in lower. Songs the user skips,
+     * [avoid]ed ones and odd lengths stay out.
+     */
+    fun radioRank(vibe: List<Mix>, personal: List<Mix>, avoid: Set<String>, now: Long): List<Pair<Song, Int>> {
+        fun ok(s: Song) = YouTubeUrl.isValidVideoId(s.youtubeId) && s.youtubeId !in avoid &&
+            !disliked(s.youtubeId, now) && (s.durationMs == null || s.durationMs in MIN_REC_MS..MAX_REC_MS)
+        fun sum(mixes: List<Mix>): Map<String, Double> {
+            val out = HashMap<String, Double>()
+            for (m in mixes) m.songs.forEachIndexed { i, s ->
+                out[s.youtubeId] = (out[s.youtubeId] ?: 0.0) + m.weight / (i + 3.0)
+            }
+            val max = out.values.maxOrNull() ?: 0.0
+            if (max > 0.0) out.replaceAll { _, v -> v / max }
+            return out
+        }
+        val v = sum(vibe)
+        val p = sum(personal)
+        val vibeChannels = vibe.flatMap { it.songs }.mapNotNullTo(HashSet()) { it.channel?.lowercase() }
+        val taste = channelTaste(now)
+        val songs = LinkedHashMap<String, Song>()
+        for (s in (vibe + personal).flatMap { it.songs }) if (ok(s)) songs.putIfAbsent(s.youtubeId, s)
+        val list = songs.values.map { s ->
+            val vs = v[s.youtubeId] ?: 0.0
+            val ps = p[s.youtubeId] ?: 0.0
+            val liked = (history.songs[s.youtubeId]?.scoreAt(now) ?: 0.0) > 0.0
+            val base = if (vs > 0.0) {
+                vs * (1.0 + 1.5 * ps) + if (liked) 0.2 else 0.0
+            } else {
+                val near = s.channel?.lowercase()?.let { it in vibeChannels } ?: false
+                PERSONAL_ONLY * ps * if (near) 1.0 else 0.5
+            }
+            s to base * channelFactor(taste, s)
+        }
+            .filter { it.second > 0.0 }
+            .sortedWith(compareByDescending<Pair<Song, Double>> { it.second }.thenBy { it.first.youtubeId })
+        val max = list.firstOrNull()?.second ?: 1.0
+        val titles = HashSet<String>()
+        val perChannel = HashMap<String, Int>()
+        return list
+            .filter { titles.add(titleKey(it.first.title)) }
+            .filter { channelRoom(perChannel, it.first) }
+            .take(MAX_RADIO)
+            .map { (s, w) -> s to Math.round(w / max * 1000).toInt().coerceIn(1, 1000) }
     }
 
     /** Writes a snapshot of [playlists]; safe on any thread, one call at a time. */
@@ -276,6 +415,10 @@ class Library private constructor(
     /** Writes a snapshot of [history]; safe on any thread, one call at a time. */
     @Throws(IOException::class)
     fun saveHistory(snapshot: History = history) = write(historyFile, History.serializer(), snapshot)
+
+    /** Writes a snapshot of [mixes]; safe on any thread, one call at a time. */
+    @Throws(IOException::class)
+    fun saveMixes(snapshot: Mixes = mixes) = write(mixesFile, Mixes.serializer(), snapshot)
 
     private inline fun update(id: String, f: (Playlist) -> Playlist) {
         playlists = playlists.map { if (it.id == id) f(it) else it }
@@ -300,6 +443,18 @@ class Library private constructor(
         private const val RANDOM_SEEDS = 2
         private const val MIN_REC_MS = 60_000L
         private const val MAX_REC_MS = 12 * 60_000L
+        /** What skipping a song right away takes off its score. */
+        private const val SKIP_PENALTY = 1.5
+        /** Recommendations and radio suggestions from one channel, at most. */
+        private const val MAX_PER_CHANNEL = 2
+        /** Mixes are looked up again after this long. */
+        private const val MIX_TTL_SECS = 3L * 24 * 3600
+        /** Most mixes kept on disk. */
+        private const val MAX_MIXES = 150
+        /** Most suggestions sent for the radio. */
+        const val MAX_RADIO = 25
+        /** Personal suggestions that the room's mixes do not back count this much. */
+        private const val PERSONAL_ONLY = 0.4
         /** JSON size of one AddResolved batch (the server takes 64 KB messages). */
         private const val BATCH_BYTES = 40 * 1024
 
@@ -315,12 +470,15 @@ class Library private constructor(
             if (dir == null) return Library()
             val (lists, listsFile) = read(File(dir, "playlists.json"), ListSerializer(Playlist.serializer()), emptyList())
             val (history, historyFile) = read(File(dir, "history.json"), History.serializer(), History())
+            val (mixes, mixesFile) = read(File(dir, "mixes.json"), Mixes.serializer(), Mixes())
             // The lists on screen need unique ids, also after a hand edit.
             return Library(
                 lists.distinctBy { it.id }.map { p -> p.copy(tracks = p.tracks.distinctBy { it.youtubeId }) },
                 history.copy(recs = history.recs.copy(items = history.recs.items.distinctBy { it.youtubeId })),
+                mixes,
                 listsFile,
                 historyFile,
+                mixesFile,
             )
         }
 
@@ -373,6 +531,20 @@ class Library private constructor(
             return t.substring(0, t.offsetByCodePoints(0, max)).trim()
         }
 
+        /** More from a channel the user likes, less from one they skip. */
+        private fun channelFactor(taste: Map<String, Double>, s: Song): Double {
+            val t = s.channel?.lowercase()?.let { taste[it] } ?: 0.0
+            return (1.0 + 0.15 * t.coerceIn(-3.0, 4.0)).coerceAtLeast(0.3)
+        }
+
+        /** True while the song's channel has had fewer than [MAX_PER_CHANNEL]. */
+        private fun channelRoom(perChannel: HashMap<String, Int>, s: Song): Boolean {
+            val c = s.channel?.lowercase() ?: return true
+            val n = (perChannel[c] ?: 0) + 1
+            perChannel[c] = n
+            return n <= MAX_PER_CHANNEL
+        }
+
         /** "Song (Official Video) [4K]" and "song" are the same song. */
         fun titleKey(title: String): String {
             val low = title.lowercase()
@@ -414,6 +586,9 @@ class ListenTimer {
     private var last: Long? = null
     var heardMs = 0L
         private set
+
+    /** The song [track] has played long enough to count as heard. */
+    fun heard(track: String): Boolean = this.track == track && counted
 
     /** Call often. True once per play, when enough was heard. */
     fun tick(track: String?, playing: Boolean, durationMs: Long?, nowMs: Long): Boolean {

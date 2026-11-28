@@ -29,6 +29,24 @@ pub enum PlayStatus {
     Stopped,
 }
 
+/// A song the room's radio is built around, with how much it counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadioSeed {
+    pub youtube_id: String,
+    /// Relative weight, in thousandths (1000 = a song a member chose).
+    pub weight: u32,
+}
+
+/// A song a member suggests for the room's radio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadioCandidate {
+    pub track: TrackInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// How well it fits, 0..=1000 (the member's own ranking).
+    pub score: u32,
+}
+
 /// Playback timeline. The server never "ticks" a position; it stores an
 /// anchor and every client derives the position from it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -173,6 +191,12 @@ pub enum ClientMsg {
     SetRadio {
         on: bool,
     },
+    /// Answer to a `RadioRequest` that carried a `vibe`: the member's
+    /// suggestions, best first (empty when none).
+    RadioCandidates {
+        request_id: u64,
+        songs: Vec<RadioCandidate>,
+    },
     Leave,
 }
 
@@ -213,9 +237,18 @@ pub enum ServerMsg {
     /// Radio: find songs similar to `seeds` (YouTube ids, newest last) and
     /// answer with `AddResolved { request_id, .. }`. Sent only to clients
     /// that joined with `radio: true`.
+    ///
+    /// Newer servers also send the room's `vibe` (the seeds this member
+    /// should look at, weighted) and songs to `avoid`; a client that
+    /// understands them blends in its own taste and answers with
+    /// `RadioCandidates` instead.
     RadioRequest {
         request_id: u64,
         seeds: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        vibe: Vec<RadioSeed>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        avoid: Vec<String>,
     },
 }
 
@@ -266,6 +299,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(st.radio, None);
+    }
+
+    #[test]
+    fn radio_request_without_vibe_parses() {
+        let m: ServerMsg =
+            serde_json::from_str(r#"{"type":"RadioRequest","request_id":3,"seeds":["a"]}"#)
+                .unwrap();
+        assert_eq!(
+            m,
+            ServerMsg::RadioRequest {
+                request_id: 3,
+                seeds: vec!["a".into()],
+                vibe: vec![],
+                avoid: vec![],
+            }
+        );
+        let s = serde_json::to_string(&m).unwrap();
+        assert!(!s.contains("vibe") && !s.contains("avoid"));
+        let c: ClientMsg = serde_json::from_str(
+            r#"{"type":"RadioCandidates","request_id":3,"songs":[{"track":{"youtube_id":"x","title":"t","duration_ms":null},"score":5}]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(c, ClientMsg::RadioCandidates { ref songs, .. } if songs[0].channel.is_none())
+        );
     }
 
     #[test]

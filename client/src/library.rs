@@ -1,6 +1,7 @@
 //! The user's own playlists, what they listened to, and the picking and
-//! ranking of recommendations. Everything stays on this computer
-//! (`playlists.json` and `history.json`); no network here.
+//! ranking of recommendations and radio suggestions. Everything stays on
+//! this computer (`playlists.json`, `history.json`, `mixes.json`); no
+//! network here.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use shared::limits::{clamp_chars, MAX_QUEUE, MAX_TITLE_CHARS};
+use shared::youtube::title_key;
 use shared::TrackInfo;
 use uuid::Uuid;
 
@@ -33,6 +35,18 @@ const TOP_SEEDS: usize = 3;
 const RANDOM_SEEDS: usize = 2;
 const MIN_REC_MS: u64 = 60_000;
 const MAX_REC_MS: u64 = 12 * 60_000;
+/// What skipping a song right away takes off its score.
+const SKIP_PENALTY: f64 = 1.5;
+/// Recommendations and radio suggestions from one channel, at most.
+const MAX_PER_CHANNEL: usize = 2;
+/// Mixes are looked up again after this long.
+const MIX_TTL_SECS: u64 = 3 * 24 * 3600;
+/// Most mixes kept on disk.
+const MAX_MIXES: usize = 150;
+/// Most suggestions sent for the radio.
+pub const MAX_RADIO: usize = 25;
+/// Personal suggestions that the room's mixes do not back count this much.
+const PERSONAL_ONLY: f64 = 0.4;
 
 /// A song counts as listened to after this long.
 const LISTEN_MS: u64 = 30_000;
@@ -102,7 +116,12 @@ struct Heard {
     duration_ms: Option<u64>,
     plays: u32,
     own_plays: u32,
-    /// Taste score as of `last_unix`; halves every 14 days.
+    /// Times this user skipped it right away.
+    skips: u32,
+    /// Lower-cased channel, once a mix told it.
+    channel: Option<String>,
+    /// Taste score as of `last_unix`; halves every 14 days. Below zero when
+    /// the user rather skips it.
     score: f64,
     last_unix: u64,
 }
@@ -128,6 +147,20 @@ struct History {
     recs: Recs,
 }
 
+/// A YouTube mix as it was looked up.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct CachedMix {
+    at_unix: u64,
+    songs: Vec<Song>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Mixes {
+    mixes: HashMap<String, CachedMix>,
+}
+
 /// Outcome of adding songs to a playlist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Added {
@@ -141,8 +174,10 @@ pub struct Added {
 pub struct Library {
     playlists: Vec<Playlist>,
     history: History,
+    mixes: Mixes,
     playlists_file: Option<PathBuf>,
     history_file: Option<PathBuf>,
+    mixes_file: Option<PathBuf>,
 }
 
 impl Library {
@@ -153,11 +188,14 @@ impl Library {
         };
         let (playlists, playlists_file) = read(dir.join("playlists.json"));
         let (history, history_file) = read(dir.join("history.json"));
+        let (mixes, mixes_file) = read(dir.join("mixes.json"));
         Self {
             playlists,
             history,
+            mixes,
             playlists_file,
             history_file,
+            mixes_file,
         }
     }
 
@@ -281,6 +319,69 @@ impl Library {
         h.own_plays += own as u32;
         h.title = song.title.clone();
         h.duration_ms = song.duration_ms.or(h.duration_ms);
+        if let Some(c) = &song.channel {
+            h.channel = Some(c.to_lowercase());
+        }
+        self.trim_history(now);
+    }
+
+    /// This user skipped the song right away: it counts against it (and a
+    /// little against its channel).
+    pub fn record_skip(&mut self, song: &Song, now: u64) {
+        let h = self
+            .history
+            .songs
+            .entry(song.youtube_id.clone())
+            .or_default();
+        h.score = h.score_at(now) - SKIP_PENALTY;
+        h.last_unix = now;
+        h.skips += 1;
+        if let Some(c) = &song.channel {
+            h.channel = Some(c.to_lowercase());
+        }
+        if h.title.is_empty() {
+            h.title = song.title.clone();
+        }
+        h.duration_ms = song.duration_ms.or(h.duration_ms);
+        self.trim_history(now);
+    }
+
+    /// The user rather skips it.
+    fn disliked(&self, youtube_id: &str, now: u64) -> bool {
+        self.history
+            .songs
+            .get(youtube_id)
+            .is_some_and(|h| h.skips > 0 && h.score_at(now) < 0.0)
+    }
+
+    /// Taste per channel: the scores of the songs heard from it.
+    fn channel_taste(&self, now: u64) -> HashMap<&str, f64> {
+        let mut out: HashMap<&str, f64> = HashMap::new();
+        for h in self.history.songs.values() {
+            if let Some(c) = &h.channel {
+                *out.entry(c.as_str()).or_default() += h.score_at(now);
+            }
+        }
+        out
+    }
+
+    /// Learns the channels of heard songs from what a mix lists. True when
+    /// something changed.
+    pub fn learn_channels(&mut self, songs: &[Song]) -> bool {
+        let mut changed = false;
+        for s in songs {
+            let (Some(c), Some(h)) = (&s.channel, self.history.songs.get_mut(&s.youtube_id)) else {
+                continue;
+            };
+            if h.channel.is_none() {
+                h.channel = Some(c.to_lowercase());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn trim_history(&mut self, now: u64) {
         if self.history.songs.len() > MAX_HISTORY {
             let mut scores: Vec<f64> = self
                 .history
@@ -294,9 +395,43 @@ impl Library {
         }
     }
 
+    /// A mix looked up not long ago.
+    pub fn cached_mix(&self, youtube_id: &str, now: u64) -> Option<Vec<Song>> {
+        self.mixes
+            .mixes
+            .get(youtube_id)
+            .filter(|m| m.at_unix <= now && now - m.at_unix < MIX_TTL_SECS)
+            .map(|m| m.songs.clone())
+    }
+
+    /// Keeps a mix for later (the oldest ones go beyond `MAX_MIXES`).
+    pub fn store_mix(&mut self, youtube_id: &str, songs: Vec<Song>, now: u64) {
+        self.learn_channels(&songs);
+        self.mixes.mixes.insert(
+            youtube_id.to_string(),
+            CachedMix {
+                at_unix: now,
+                songs,
+            },
+        );
+        let m = &mut self.mixes.mixes;
+        m.retain(|_, c| c.at_unix <= now && now - c.at_unix < MIX_TTL_SECS);
+        if m.len() > MAX_MIXES {
+            let mut ages: Vec<u64> = m.values().map(|c| c.at_unix).collect();
+            ages.sort_unstable();
+            let cut = ages[ages.len() - MAX_MIXES];
+            m.retain(|_, c| c.at_unix >= cut);
+        }
+    }
+
+    pub fn save_mixes(&self) -> Result<(), String> {
+        write(self.mixes_file.as_deref(), &self.mixes)
+    }
+
     /// Forgets what was listened to (and the recommendations made from it).
     pub fn clear_history(&mut self) {
         self.history = History::default();
+        self.mixes = Mixes::default();
     }
 
     pub fn recs(&self) -> &[Song] {
@@ -404,10 +539,11 @@ impl Library {
             skip(&s.youtube_id, &s.title);
         }
         for (id, h) in &self.history.songs {
-            if now.saturating_sub(h.last_unix) < RECENT_SECS {
+            if now.saturating_sub(h.last_unix) < RECENT_SECS || self.disliked(id, now) {
                 skip(id, &h.title);
             }
         }
+        let taste = self.channel_taste(now);
         let mut scored: HashMap<&str, (&Song, f64)> = HashMap::new();
         for (weight, mix) in mixes {
             for (i, s) in mix.iter().enumerate() {
@@ -420,15 +556,112 @@ impl Library {
                 scored.entry(&s.youtube_id).or_insert((s, 0.0)).1 += weight / (i as f64 + 3.0);
             }
         }
-        let mut list: Vec<(&Song, f64)> = scored.into_values().collect();
+        let mut list: Vec<(&Song, f64)> = scored
+            .into_values()
+            .map(|(s, w)| (s, w * channel_factor(&taste, s)))
+            .collect();
         list.sort_by(|a, b| {
             b.1.total_cmp(&a.1)
                 .then_with(|| a.0.youtube_id.cmp(&b.0.youtube_id))
         });
+        let mut per_channel: HashMap<String, usize> = HashMap::new();
         list.into_iter()
             .filter(|(s, _)| titles.insert(title_key(&s.title)))
+            .filter(|(s, _)| channel_room(&mut per_channel, s))
             .take(MAX_RECS)
             .map(|(s, _)| s.clone())
+            .collect()
+    }
+
+    /// The songs this user suggests for the room's radio, best first, with
+    /// scores up to 1000.
+    ///
+    /// `vibe` are the mixes of the room's songs, `personal` the user's own
+    /// (their recommendations and favourites' mixes), each with its weight.
+    /// A song in both fits the room and the user and rises most; one only
+    /// the room's mixes have still fits; one only the user likes comes in
+    /// lower. Songs the user skips, `avoid`ed ones and odd lengths stay out.
+    pub fn radio_rank(
+        &self,
+        vibe: &[(f64, Vec<Song>)],
+        personal: &[(f64, Vec<Song>)],
+        avoid: &HashSet<String>,
+        now: u64,
+    ) -> Vec<(Song, u32)> {
+        let ok = |s: &Song| {
+            shared::youtube::is_valid_video_id(&s.youtube_id)
+                && !avoid.contains(&s.youtube_id)
+                && !self.disliked(&s.youtube_id, now)
+                && s.duration_ms
+                    .is_none_or(|d| (MIN_REC_MS..=MAX_REC_MS).contains(&d))
+        };
+        let sum = |mixes: &[(f64, Vec<Song>)]| {
+            let mut out: HashMap<String, f64> = HashMap::new();
+            for (w, mix) in mixes {
+                for (i, s) in mix.iter().enumerate() {
+                    *out.entry(s.youtube_id.clone()).or_default() += w / (i as f64 + 3.0);
+                }
+            }
+            let max = out.values().copied().fold(0.0, f64::max);
+            if max > 0.0 {
+                out.values_mut().for_each(|v| *v /= max);
+            }
+            out
+        };
+        let v = sum(vibe);
+        let p = sum(personal);
+        let vibe_channels: HashSet<String> = vibe
+            .iter()
+            .flat_map(|(_, m)| m)
+            .filter_map(|s| s.channel.as_ref().map(|c| c.to_lowercase()))
+            .collect();
+        let taste = self.channel_taste(now);
+        let mut songs: HashMap<&str, &Song> = HashMap::new();
+        for s in vibe.iter().chain(personal).flat_map(|(_, m)| m) {
+            if ok(s) {
+                songs.entry(&s.youtube_id).or_insert(s);
+            }
+        }
+        let mut list: Vec<(&Song, f64)> = songs
+            .into_values()
+            .map(|s| {
+                let vs = v.get(&s.youtube_id).copied().unwrap_or(0.0);
+                let ps = p.get(&s.youtube_id).copied().unwrap_or(0.0);
+                let liked = self
+                    .history
+                    .songs
+                    .get(&s.youtube_id)
+                    .is_some_and(|h| h.score_at(now) > 0.0);
+                let base = if vs > 0.0 {
+                    vs * (1.0 + 1.5 * ps) + if liked { 0.2 } else { 0.0 }
+                } else {
+                    let near = s
+                        .channel
+                        .as_ref()
+                        .is_some_and(|c| vibe_channels.contains(&c.to_lowercase()));
+                    PERSONAL_ONLY * ps * if near { 1.0 } else { 0.5 }
+                };
+                (s, base * channel_factor(&taste, s))
+            })
+            .filter(|(_, w)| *w > 0.0)
+            .collect();
+        list.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| a.0.youtube_id.cmp(&b.0.youtube_id))
+        });
+        let max = list.first().map_or(1.0, |l| l.1);
+        let mut titles: HashSet<String> = HashSet::new();
+        let mut per_channel: HashMap<String, usize> = HashMap::new();
+        list.into_iter()
+            .filter(|(s, _)| titles.insert(title_key(&s.title)))
+            .filter(|(s, _)| channel_room(&mut per_channel, s))
+            .take(MAX_RADIO)
+            .map(|(s, w)| {
+                (
+                    s.clone(),
+                    ((w / max) * 1000.0).round().clamp(1.0, 1000.0) as u32,
+                )
+            })
             .collect()
     }
 
@@ -488,24 +721,23 @@ fn write<T: Serialize>(path: Option<&Path>, value: &T) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// "Song (Official Video) [4K]" and "song" are the same song.
-fn title_key(title: &str) -> String {
-    let mut depth = 0usize;
-    let mut out = String::new();
-    for c in title.to_lowercase().chars() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    let key = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if key.is_empty() {
-        title.to_lowercase()
-    } else {
-        key
-    }
+/// More from a channel the user likes, less from one they skip.
+fn channel_factor(taste: &HashMap<&str, f64>, s: &Song) -> f64 {
+    let t = s
+        .channel
+        .as_ref()
+        .and_then(|c| taste.get(c.to_lowercase().as_str()))
+        .copied()
+        .unwrap_or(0.0);
+    (1.0 + 0.15 * t.clamp(-3.0, 4.0)).max(0.3)
+}
+
+/// True while the song's channel has had fewer than `MAX_PER_CHANNEL`.
+fn channel_room(per_channel: &mut HashMap<String, usize>, s: &Song) -> bool {
+    let Some(c) = &s.channel else { return true };
+    let n = per_channel.entry(c.to_lowercase()).or_default();
+    *n += 1;
+    *n <= MAX_PER_CHANNEL
 }
 
 /// Splits songs into batches that fit in one message to the server.
@@ -543,6 +775,11 @@ pub struct ListenTimer {
 }
 
 impl ListenTimer {
+    /// The song `track` has played long enough to count as heard.
+    pub fn heard(&self, track: Uuid) -> bool {
+        self.track == Some(track) && self.counted
+    }
+
     /// Call often. True once per play, when enough was heard.
     pub fn tick(
         &mut self,
@@ -857,6 +1094,76 @@ mod tests {
         let order: Vec<String> = b.into_iter().flatten().map(|t| t.youtube_id).collect();
         assert_eq!(order, (0..500).map(id).collect::<Vec<_>>());
         assert!(batches(&[]).is_empty());
+    }
+
+    fn chan(n: usize, c: &str) -> Song {
+        Song {
+            channel: Some(c.into()),
+            ..song(n)
+        }
+    }
+
+    #[test]
+    fn skips_count_against_a_song_and_its_channel() {
+        let mut l = Library::default();
+        let mut liked = chan(1, "Good");
+        l.record(&liked, true, NOW);
+        liked.youtube_id = id(2);
+        l.record(&liked, true, NOW);
+        l.record(&chan(3, "Bad"), false, NOW);
+        l.record_skip(&chan(3, "Bad"), NOW);
+        l.record_skip(&song(4), NOW);
+        assert!(l.disliked(&id(4), NOW));
+        let seeds = l.seeds(&[], NOW, || 0.5);
+        assert!(seeds.iter().all(|(s, _)| s.youtube_id != id(4)));
+        let mix = vec![chan(10, "bad"), chan(11, "good"), song(4)];
+        let recs = l.rank(&[], &[(1.0, mix)], &[], NOW);
+        let ids: Vec<&str> = recs.iter().map(|s| s.youtube_id.as_str()).collect();
+        assert_eq!(ids, vec![id(11).as_str(), id(10).as_str()]);
+    }
+
+    #[test]
+    fn recs_hold_at_most_two_per_channel() {
+        let l = Library::default();
+        let mix: Vec<Song> = (10..15).map(|n| chan(n, "Same")).collect();
+        assert_eq!(l.rank(&[], &[(1.0, mix)], &[], NOW).len(), 2);
+    }
+
+    #[test]
+    fn mixes_are_cached_for_a_while() {
+        let mut l = Library::default();
+        l.record(&song(1), false, NOW);
+        l.store_mix(&id(1), vec![chan(1, "Ch"), song(2)], NOW);
+        assert_eq!(l.cached_mix(&id(1), NOW + DAY).unwrap().len(), 2);
+        assert!(l.cached_mix(&id(1), NOW + 4 * DAY).is_none());
+        // The mix told the heard song's channel.
+        assert_eq!(l.history.songs[&id(1)].channel.as_deref(), Some("ch"));
+    }
+
+    #[test]
+    fn radio_prefers_songs_that_fit_room_and_user() {
+        let mut l = Library::default();
+        l.record_skip(&song(5), NOW);
+        let vibe = vec![(1.0, vec![song(1), song(2), song(3), song(5)])];
+        let personal = vec![(1.0, vec![song(3), chan(9, "Elsewhere")])];
+        let avoid: HashSet<String> = [id(1)].into_iter().collect();
+        let out = l.radio_rank(&vibe, &personal, &avoid, NOW);
+        let ids: Vec<&str> = out.iter().map(|(s, _)| s.youtube_id.as_str()).collect();
+        assert_eq!(ids[0], id(3), "in both: first");
+        assert_eq!(out[0].1, 1000);
+        assert!(!ids.contains(&id(1).as_str()) && !ids.contains(&id(5).as_str()));
+        // Only the user likes it: still in, but last.
+        assert_eq!(*ids.last().unwrap(), id(9));
+    }
+
+    #[test]
+    fn old_history_without_new_fields_loads() {
+        let h: History = serde_json::from_str(
+            r#"{"songs":{"video000001":{"title":"a","plays":2,"own_plays":1,"score":2.0,"last_unix":5}}}"#,
+        )
+        .unwrap();
+        assert_eq!(h.songs["video000001"].skips, 0);
+        assert_eq!(h.songs["video000001"].channel, None);
     }
 
     #[test]

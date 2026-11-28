@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 use shared::sync::{
     decide_drift, decide_drift_low, expected_position_clamped, to_server_ms, DriftAction,
 };
-use shared::{ClientMsg, Member, MemberSync, PlayStatus, RoomState, ServerMsg, TrackInfo};
+use shared::{
+    ClientMsg, Member, MemberSync, PlayStatus, RadioCandidate, RadioSeed, RoomState, ServerMsg,
+    TrackInfo,
+};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -406,13 +409,16 @@ enum TaskResult {
     },
     Mix {
         run: u64,
+        seed: String,
         weight: f64,
-        result: Result<Vec<SearchHit>, String>,
+        result: Result<Vec<Song>, String>,
+        /// It came from the mix cache (nothing new to store).
+        cached: bool,
     },
-    /// Songs found for the server's `RadioRequest` (empty when none).
+    /// The mixes a radio answer was waiting for (`None`: lookup failed).
     Radio {
         request_id: u64,
-        tracks: Vec<TrackInfo>,
+        fetched: Vec<(String, Option<Vec<Song>>)>,
     },
     Loudness {
         youtube_id: String,
@@ -550,6 +556,9 @@ struct Engine {
     rec_run: Option<RecRun>,
     /// Bumped per run, so answers to an old one are ignored.
     rec_seq: u64,
+    /// Songs listened to since the recommendations were last refreshed.
+    listens_since_recs: u32,
+    radio_jobs: HashMap<u64, RadioJob>,
     recs_error: Option<String>,
     importing: usize,
     /// Batches of the user's playlists on their way to the queue. The next
@@ -575,21 +584,38 @@ fn typical_gain(gains: &HashMap<String, f64>) -> f64 {
     g[g.len() / 2]
 }
 
-/// Radio adds at most this many songs per request (the server caps it too).
+/// An old server takes at most this many songs per radio answer.
 const RADIO_BATCH: usize = 5;
+/// Most of the room's seeds whose mixes one radio answer looks up.
+const RADIO_VIBE_MIXES: usize = 4;
+/// How many of the user's favourites' mixes go into a radio answer.
+const RADIO_OWN_MIXES: usize = 2;
+/// One mix lookup for the radio may take this long.
+const RADIO_MIX_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The first songs of a mix that aren't queued yet (and no repeats).
-fn radio_pick(hits: Vec<SearchHit>, queued: &HashSet<String>) -> Vec<TrackInfo> {
-    let mut seen = queued.clone();
+/// The videos of a mix as songs.
+fn hits_to_songs(hits: Vec<SearchHit>) -> Vec<Song> {
     hits.into_iter()
-        .filter(|h| !h.playlist && seen.insert(h.youtube_id.clone()))
-        .take(RADIO_BATCH)
-        .map(|h| TrackInfo {
+        .filter(|h| !h.playlist)
+        .map(|h| Song {
             youtube_id: h.youtube_id,
             title: h.title,
             duration_ms: h.duration_ms,
+            channel: h.channel,
         })
         .collect()
+}
+
+/// A radio answer being put together.
+struct RadioJob {
+    /// The server sent a vibe (answer with `RadioCandidates`).
+    vibe_server: bool,
+    avoid: HashSet<String>,
+    /// Seeds with their weights; their mixes are filled in as they come.
+    vibe: Vec<(f64, String, Option<Vec<Song>>)>,
+    personal: Vec<(f64, String, Option<Vec<Song>>)>,
+    /// The user's own recommendations.
+    recs: Vec<Song>,
 }
 
 fn ewma(old: u64, sample: u64) -> u64 {
@@ -660,6 +686,8 @@ impl Engine {
             listen: ListenTimer::default(),
             rec_run: None,
             rec_seq: 0,
+            listens_since_recs: 0,
+            radio_jobs: HashMap::new(),
             recs_error: None,
             importing: 0,
             bulk: VecDeque::new(),
@@ -669,6 +697,9 @@ impl Engine {
     async fn run(mut self, mut cmd_rx: mpsc::UnboundedReceiver<Command>) {
         self.start_ytdlp_maintenance();
         self.library = Library::load(self.cfg.library_dir.as_deref());
+        if self.library.has_history() && self.library.recs_stale(library::unix_now()) {
+            self.start_recs();
+        }
         if !self.cfg.fake_audio {
             self.loudness_store =
                 crate::loudness::Store::load(crate::paths::app_dir().join("loudness.json"));
@@ -858,7 +889,10 @@ impl Engine {
                     self.send(ClientMsg::Play)
                 }
             }
-            Command::Next => self.send(ClientMsg::Next { version }),
+            Command::Next => {
+                self.count_skip();
+                self.send(ClientMsg::Next { version })
+            }
             Command::Previous => self.send(ClientMsg::Previous { version }),
             Command::Seek(position_ms) => self.send(ClientMsg::Seek { position_ms }),
             Command::PlayTrack(track_id) => self.send(ClientMsg::PlayTrack { track_id }),
@@ -1152,7 +1186,12 @@ impl Engine {
                     },
                 }
             }
-            ServerMsg::RadioRequest { request_id, seeds } => self.start_radio(request_id, seeds),
+            ServerMsg::RadioRequest {
+                request_id,
+                seeds,
+                vibe,
+                avoid,
+            } => self.start_radio(request_id, seeds, vibe, avoid),
             ServerMsg::Toast { message } => {
                 // Older servers announce every add; the queue shows it already.
                 if !message.contains(" je dodao/la") {
@@ -1282,13 +1321,15 @@ impl Engine {
             }
             TaskResult::Mix {
                 run,
+                seed,
                 weight,
                 result,
-            } => self.on_mix(run, weight, result),
-            TaskResult::Radio { request_id, tracks } => {
-                tracing::info!(request_id, songs = tracks.len(), "radio answer");
-                self.send(ClientMsg::AddResolved { request_id, tracks });
-            }
+                cached,
+            } => self.on_mix(run, seed, weight, result, cached),
+            TaskResult::Radio {
+                request_id,
+                fetched,
+            } => self.on_radio(request_id, fetched),
             TaskResult::Loudness { youtube_id, result } => {
                 self.measuring.remove(&youtube_id);
                 if self.measuring_ahead.as_deref() == Some(youtube_id.as_str()) {
@@ -1939,6 +1980,12 @@ impl Engine {
         }
     }
 
+    fn mixes_changed(&mut self) {
+        if let Err(e) = self.library.save_mixes() {
+            tracing::warn!("cannot save mixes: {e}");
+        }
+    }
+
     fn history_changed(&mut self) {
         self.library_dirty = true;
         if let Err(e) = self.library.save_history() {
@@ -2006,7 +2053,35 @@ impl Engine {
         let own = self.view.me.as_ref().is_some_and(|m| m.name == t.added_by);
         let song = Song::from(t);
         tracing::info!(id = song.youtube_id, own, "listened");
-        self.library.record(&song, own, library::unix_now());
+        let now = library::unix_now();
+        self.library.record(&song, own, now);
+        self.history_changed();
+        // Recommendations grow with what is heard, a few songs at a time.
+        self.listens_since_recs += 1;
+        if self.listens_since_recs >= 10 || self.library.recs_stale(now) {
+            self.start_recs();
+        }
+    }
+
+    /// This user skips the playing song before it counted as heard.
+    fn count_skip(&mut self) {
+        if self.cfg.library_dir.is_none() {
+            return;
+        }
+        let Some(cur) = &self.cur else { return };
+        if self.listen.heard(cur.track_id) {
+            return;
+        }
+        let Some(t) = self
+            .room
+            .as_ref()
+            .and_then(|r| r.queue.iter().find(|t| t.id == cur.track_id))
+        else {
+            return;
+        };
+        let song = Song::from(t);
+        tracing::info!(id = song.youtube_id, "skipped");
+        self.library.record_skip(&song, library::unix_now());
         self.history_changed();
     }
 
@@ -2023,6 +2098,7 @@ impl Engine {
         if seeds.is_empty() {
             return;
         }
+        self.listens_since_recs = 0;
         self.rec_seq += 1;
         self.rec_run = Some(RecRun {
             seeds,
@@ -2038,14 +2114,27 @@ impl Engine {
         if let Some((song, weight)) = r.seeds.get(r.asked).cloned() {
             r.asked += 1;
             let run = self.rec_seq;
-            let resolver = self.resolver.clone();
             let tx = self.task_tx.clone();
-            tokio::spawn(async move {
-                let result = resolver.mix(&song.youtube_id).await;
+            let seed = song.youtube_id;
+            if let Some(songs) = self.library.cached_mix(&seed, library::unix_now()) {
                 let _ = tx.send(TaskResult::Mix {
                     run,
+                    seed,
+                    weight,
+                    result: Ok(songs),
+                    cached: true,
+                });
+                return;
+            }
+            let resolver = self.resolver.clone();
+            tokio::spawn(async move {
+                let result = resolver.mix(&seed).await.map(hits_to_songs);
+                let _ = tx.send(TaskResult::Mix {
+                    run,
+                    seed,
                     weight,
                     result,
+                    cached: false,
                 });
             });
             return;
@@ -2057,46 +2146,194 @@ impl Engine {
         self.history_changed();
     }
 
-    /// Radio: looks up YouTube's mix of the newest seed (older seeds when
-    /// that finds nothing new) and answers the server with the songs that
-    /// aren't in the queue yet.
-    fn start_radio(&mut self, request_id: u64, seeds: Vec<String>) {
-        let queued: HashSet<String> = self
-            .room
-            .as_ref()
-            .map(|r| r.queue.iter().map(|t| t.youtube_id.clone()).collect())
-            .unwrap_or_default();
+    /// Radio: suggests songs for the room. Looks up the mixes of the room's
+    /// songs the server handed this member (the vibe) and of the user's own
+    /// favourites, then blends them with the user's taste (`radio_rank`).
+    /// Mixes looked up lately come from the cache.
+    fn start_radio(
+        &mut self,
+        request_id: u64,
+        seeds: Vec<String>,
+        vibe: Vec<RadioSeed>,
+        avoid: Vec<String>,
+    ) {
+        let now = library::unix_now();
+        let vibe_server = !vibe.is_empty();
+        let vibe: Vec<(f64, String)> = if vibe_server {
+            vibe.into_iter()
+                .take(RADIO_VIBE_MIXES)
+                .map(|s| (f64::from(s.weight.clamp(1, 1000)) / 1000.0, s.youtube_id))
+                .collect()
+        } else {
+            // An old server: newest seed last, and it counts most.
+            seeds
+                .into_iter()
+                .rev()
+                .take(RADIO_VIBE_MIXES)
+                .enumerate()
+                .map(|(k, id)| (0.85f64.powi(k as i32), id))
+                .collect()
+        };
+        let mut avoid: HashSet<String> = avoid.into_iter().collect();
+        if let Some(r) = &self.room {
+            avoid.extend(r.queue.iter().map(|t| t.youtube_id.clone()));
+        }
+        let random = || (Uuid::new_v4().as_u128() >> 64) as f64 / u64::MAX as f64;
+        let personal: Vec<(f64, String)> = self
+            .library
+            .seeds(&[], now, random)
+            .into_iter()
+            .filter(|(s, _)| !vibe.iter().any(|(_, v)| *v == s.youtube_id))
+            .take(RADIO_OWN_MIXES)
+            .enumerate()
+            .map(|(i, (s, _))| (1.0 - 0.2 * i as f64, s.youtube_id))
+            .collect();
+        let with_cache = |list: Vec<(f64, String)>| -> Vec<(f64, String, Option<Vec<Song>>)> {
+            list.into_iter()
+                .map(|(w, id)| {
+                    let cached = self.library.cached_mix(&id, now);
+                    (w, id, cached)
+                })
+                .collect()
+        };
+        let job = RadioJob {
+            vibe_server,
+            avoid,
+            vibe: with_cache(vibe),
+            personal: with_cache(personal),
+            recs: self.library.recs().to_vec(),
+        };
+        let missing: Vec<String> = job
+            .vibe
+            .iter()
+            .chain(&job.personal)
+            .filter(|(_, _, m)| m.is_none())
+            .map(|(_, id, _)| id.clone())
+            .collect();
+        self.radio_jobs.insert(request_id, job);
         let resolver = self.resolver.clone();
         let tx = self.task_tx.clone();
         tokio::spawn(async move {
-            let mut tracks = Vec::new();
-            for seed in seeds.iter().rev() {
-                match resolver.mix(seed).await {
-                    Ok(hits) => tracks = radio_pick(hits, &queued),
-                    Err(e) => tracing::warn!(seed, "radio mix failed: {e}"),
-                }
-                if !tracks.is_empty() {
-                    break;
+            let lookups: Vec<_> = missing
+                .into_iter()
+                .map(|id| {
+                    let r = resolver.clone();
+                    tokio::spawn(async move {
+                        let res = tokio::time::timeout(RADIO_MIX_TIMEOUT, r.mix(&id)).await;
+                        let songs = match res {
+                            Ok(Ok(hits)) => Some(hits_to_songs(hits)),
+                            Ok(Err(e)) => {
+                                tracing::warn!(seed = id, "radio mix failed: {e}");
+                                None
+                            }
+                            Err(_) => {
+                                tracing::warn!(seed = id, "radio mix timed out");
+                                None
+                            }
+                        };
+                        (id, songs)
+                    })
+                })
+                .collect();
+            let mut fetched = Vec::with_capacity(lookups.len());
+            for l in lookups {
+                if let Ok(r) = l.await {
+                    fetched.push(r);
                 }
             }
-            let _ = tx.send(TaskResult::Radio { request_id, tracks });
+            let _ = tx.send(TaskResult::Radio {
+                request_id,
+                fetched,
+            });
         });
     }
 
-    fn on_mix(&mut self, run: u64, weight: f64, result: Result<Vec<SearchHit>, String>) {
+    /// The mixes are in: rank and answer the server.
+    fn on_radio(&mut self, request_id: u64, fetched: Vec<(String, Option<Vec<Song>>)>) {
+        let Some(mut job) = self.radio_jobs.remove(&request_id) else {
+            return;
+        };
+        let now = library::unix_now();
+        let mut stored = false;
+        for (id, songs) in fetched {
+            let Some(songs) = songs else { continue };
+            for (_, seed, mix) in job.vibe.iter_mut().chain(job.personal.iter_mut()) {
+                if *seed == id && mix.is_none() {
+                    *mix = Some(songs.clone());
+                }
+            }
+            self.library.store_mix(&id, songs, now);
+            stored = true;
+        }
+        if stored {
+            self.mixes_changed();
+        }
+        let ready = |list: Vec<(f64, String, Option<Vec<Song>>)>| -> Vec<(f64, Vec<Song>)> {
+            list.into_iter()
+                .filter_map(|(w, _, m)| Some((w, m?)))
+                .collect()
+        };
+        let vibe = ready(job.vibe);
+        let mut personal = ready(job.personal);
+        if !job.recs.is_empty() {
+            personal.push((1.0, job.recs));
+        }
+        let ranked = self.library.radio_rank(&vibe, &personal, &job.avoid, now);
+        tracing::info!(
+            request_id,
+            mixes = vibe.len(),
+            own = personal.len(),
+            songs = ranked.len(),
+            "radio answer"
+        );
+        if job.vibe_server {
+            let songs = ranked
+                .into_iter()
+                .map(|(s, score)| RadioCandidate {
+                    channel: s.channel.clone(),
+                    track: TrackInfo {
+                        youtube_id: s.youtube_id,
+                        title: s.title,
+                        duration_ms: s.duration_ms,
+                    },
+                    score,
+                })
+                .collect();
+            self.send(ClientMsg::RadioCandidates { request_id, songs });
+        } else {
+            let tracks = ranked
+                .into_iter()
+                .take(RADIO_BATCH)
+                .map(|(s, _)| TrackInfo {
+                    youtube_id: s.youtube_id,
+                    title: s.title,
+                    duration_ms: s.duration_ms,
+                })
+                .collect();
+            self.send(ClientMsg::AddResolved { request_id, tracks });
+        }
+    }
+
+    fn on_mix(
+        &mut self,
+        run: u64,
+        seed: String,
+        weight: f64,
+        result: Result<Vec<Song>, String>,
+        cached: bool,
+    ) {
+        if let (Ok(songs), false) = (&result, cached) {
+            self.library
+                .store_mix(&seed, songs.clone(), library::unix_now());
+            self.mixes_changed();
+        }
         if run != self.rec_seq {
             return;
         }
         let Some(r) = &mut self.rec_run else { return };
         match result {
-            Ok(hits) => {
-                let songs = hits.into_iter().map(|h| Song {
-                    youtube_id: h.youtube_id,
-                    title: h.title,
-                    duration_ms: h.duration_ms,
-                    channel: h.channel,
-                });
-                r.mixes.push((weight, songs.collect()));
+            Ok(songs) => {
+                r.mixes.push((weight, songs));
                 let queue = self.room.as_ref().map_or(&[][..], |r| &r.queue);
                 let now = library::unix_now();
                 let items = self.library.rank(&r.seeds, &r.mixes, queue, now);
@@ -2572,27 +2809,22 @@ impl Engine {
 mod radio_tests {
     use super::*;
 
-    fn hit(id: &str) -> SearchHit {
+    fn hit(id: &str, playlist: bool) -> SearchHit {
         SearchHit {
             youtube_id: id.into(),
             title: id.into(),
-            channel: None,
+            channel: Some("Ch".into()),
             duration_ms: Some(1000),
-            playlist: false,
+            playlist,
             thumb_id: None,
             count: None,
         }
     }
 
     #[test]
-    fn radio_pick_skips_queued_and_repeats() {
-        let queued: HashSet<String> = ["a".to_string()].into();
-        let hits = ["a", "b", "b", "c", "d", "e", "f", "g"].map(hit).to_vec();
-        let ids: Vec<String> = radio_pick(hits, &queued)
-            .into_iter()
-            .map(|t| t.youtube_id)
-            .collect();
-        assert_eq!(ids, ["b", "c", "d", "e", "f"]);
-        assert!(radio_pick(vec![hit("a")], &queued).is_empty());
+    fn mix_songs_leave_out_playlists_and_keep_channels() {
+        let songs = hits_to_songs(vec![hit("a", false), hit("p", true)]);
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].channel.as_deref(), Some("Ch"));
     }
 }

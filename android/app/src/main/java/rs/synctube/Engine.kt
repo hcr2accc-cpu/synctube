@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.io.File
 import kotlin.math.abs
@@ -109,6 +112,8 @@ class Engine(
     private val library = Library.load(libraryDir)
     private var recsError: String? = null
     private var recsJob: Job? = null
+    /** Songs listened to since the recommendations were last refreshed. */
+    private var listensSinceRecs = 0
     private var importing = 0
     private var libraryView = LibraryView(library.playlists, library.recs, hasHistory = library.hasHistory)
     /** Files are written one at a time, in order. */
@@ -234,7 +239,10 @@ class Engine(
 
     fun play() = user { send(ClientMsg.Play) }
     fun pause() = user { send(ClientMsg.Pause) }
-    fun next() = user { send(ClientMsg.Next(room?.playback?.version)) }
+    fun next() = user {
+        countSkip()
+        send(ClientMsg.Next(room?.playback?.version))
+    }
     fun previous() = user { send(ClientMsg.Previous(room?.playback?.version)) }
     fun seek(ms: Long) = user { send(ClientMsg.Seek(ms.coerceAtLeast(0))) }
     fun playTrack(id: String) = user { send(ClientMsg.PlayTrack(id)) }
@@ -576,26 +584,58 @@ class Engine(
                 toast(m.message, true)
             }
             is ServerMsg.Rejected -> conn = ConnState.Rejected(m.message)
-            is ServerMsg.RadioRequest -> startRadio(m.requestId, m.seeds)
+            is ServerMsg.RadioRequest -> startRadio(m)
         }
     }
 
     /**
-     * Radio: YouTube's mix of the newest seed (older ones when that finds
-     * nothing new); the songs not queued yet go back to the server.
+     * Radio: suggests songs for the room. Looks up the mixes of the room's
+     * songs the server handed this member (the vibe) and of the user's own
+     * favourites, then blends them with the user's taste (Library.radioRank).
+     * Mixes looked up lately come from the cache.
      */
-    private fun startRadio(requestId: Long, seeds: List<String>) {
-        val queued = room?.queue.orEmpty().map { it.youtubeId }.toSet()
+    private fun startRadio(m: ServerMsg.RadioRequest) {
+        val now = Library.unixNow()
+        val vibeServer = m.vibe.isNotEmpty()
+        val vibeSeeds: List<Pair<Double, String>> = if (vibeServer) {
+            m.vibe.take(RADIO_VIBE_MIXES).map { it.weight.coerceIn(1, 1000) / 1000.0 to it.youtubeId }
+        } else {
+            // An old server: newest seed last, and it counts most.
+            m.seeds.asReversed().take(RADIO_VIBE_MIXES).mapIndexed { k, id -> Math.pow(0.85, k.toDouble()) to id }
+        }
+        val avoid = HashSet(m.avoid)
+        room?.queue?.forEach { avoid += it.youtubeId }
+        val own = library.seeds(emptyList(), now)
+            .filter { s -> vibeSeeds.none { it.second == s.song.youtubeId } }
+            .take(RADIO_OWN_MIXES)
+            .mapIndexed { i, s -> (1.0 - 0.2 * i) to s.song.youtubeId }
+        val recs = library.recs
         scope.launch {
-            var tracks = emptyList<TrackInfo>()
-            for (seed in seeds.asReversed()) {
-                val songs = runCatching { resolver.mix(seed) }
-                    .onFailure { Log.w(TAG, "radio mix failed for $seed", it) }
-                    .getOrNull() ?: continue
-                tracks = radioPick(songs, queued)
-                if (tracks.isNotEmpty()) break
+            suspend fun mixes(seeds: List<Pair<Double, String>>): List<Mix> = seeds.map { (w, id) ->
+                async {
+                    val songs = library.cachedMix(id, now) ?: withTimeoutOrNull(RADIO_MIX_TIMEOUT_MS) {
+                        runCatching { resolver.mix(id) }
+                            .onFailure { Log.w(TAG, "radio mix failed for $id", it) }
+                            .getOrNull()
+                    }?.also { library.storeMix(id, it, now) }
+                    songs?.let { Mix(w, it) }
+                }
+            }.awaitAll().filterNotNull()
+            val vibe = mixes(vibeSeeds)
+            val personal = mixes(own) + if (recs.isNotEmpty()) listOf(Mix(1.0, recs)) else emptyList()
+            mixesChanged()
+            val ranked = library.radioRank(vibe, personal, avoid, Library.unixNow())
+            Log.i(TAG, "radio answer ${m.requestId}: ${vibe.size} mixes, ${personal.size} own, ${ranked.size} songs")
+            if (vibeServer) {
+                send(
+                    ClientMsg.RadioCandidates(
+                        m.requestId,
+                        ranked.map { (s, score) -> RadioCandidate(TrackInfo(s.youtubeId, s.title, s.durationMs), s.channel, score) },
+                    ),
+                )
+            } else {
+                send(ClientMsg.AddResolved(m.requestId, ranked.take(RADIO_BATCH).map { (s, _) -> TrackInfo(s.youtubeId, s.title, s.durationMs) }))
             }
-            send(ClientMsg.AddResolved(requestId, tracks))
         }
     }
 
@@ -682,6 +722,14 @@ class Engine(
         }
     }
 
+    private fun mixesChanged() {
+        val snapshot = library.mixes
+        scope.launch {
+            runCatching { withContext(disk) { library.saveMixes(snapshot) } }
+                .onFailure { Log.w(TAG, "cannot save mixes", it) }
+        }
+    }
+
     private fun historyChanged() {
         libraryChanged()
         val snapshot = library.history
@@ -722,7 +770,19 @@ class Engine(
         val c = cur
         if (!listen.tick(c?.trackId, phase() == Phase.Playing, c?.durationMs, now())) return
         val t = room?.queue?.firstOrNull { it.id == c?.trackId } ?: return
-        library.record(t.toSong(), own = t.addedBy == me?.name, now = Library.unixNow())
+        val now = Library.unixNow()
+        library.record(t.toSong(), own = t.addedBy == me?.name, now = now)
+        historyChanged()
+        // Recommendations grow with what is heard, a few songs at a time.
+        if (++listensSinceRecs >= 10 || library.recsStale(now)) startRecs()
+    }
+
+    /** This user skips the playing song before it counted as heard. */
+    private fun countSkip() {
+        val c = cur ?: return
+        if (listen.heard(c.trackId)) return
+        val t = room?.queue?.firstOrNull { it.id == c.trackId } ?: return
+        library.recordSkip(t.toSong(), Library.unixNow())
         historyChanged()
     }
 
@@ -731,6 +791,7 @@ class Engine(
         if (recsJob != null) return
         val seeds = library.seeds(room?.queue.orEmpty(), Library.unixNow())
         recsError = null
+        listensSinceRecs = 0
         if (seeds.isNotEmpty()) recsJob = scope.launch { fetchRecs(seeds) }
         libraryChanged()
     }
@@ -738,12 +799,18 @@ class Engine(
     private suspend fun fetchRecs(seeds: List<Seed>) {
         val mixes = ArrayList<Mix>()
         for (s in seeds) {
-            val res = runCatching { resolver.mix(s.song.youtubeId) }
+            val id = s.song.youtubeId
+            val cached = library.cachedMix(id, Library.unixNow())
+            val res = if (cached != null) Result.success(cached) else runCatching { resolver.mix(id) }
             currentCoroutineContext().ensureActive() // the history may have been cleared
             val songs = res.getOrElse {
-                Log.w(TAG, "mix failed for ${s.song.youtubeId}", it)
+                Log.w(TAG, "mix failed for $id", it)
                 null
             } ?: continue
+            if (cached == null) {
+                library.storeMix(id, songs, Library.unixNow())
+                mixesChanged()
+            }
             mixes += Mix(s.weight, songs)
             val now = Library.unixNow()
             library.setRecs(library.rank(seeds, mixes, room?.queue.orEmpty(), now), now)
@@ -1322,13 +1389,11 @@ class Engine(
     }
 }
 
-/** Radio adds at most this many songs at a time (the server caps it too). */
+/** An old server takes at most this many songs per radio answer. */
 internal const val RADIO_BATCH = 5
-
-/** The first songs of a mix that aren't queued yet, without repeats. */
-internal fun radioPick(songs: List<Song>, queued: Set<String>): List<TrackInfo> {
-    val seen = queued.toHashSet()
-    return songs.filter { seen.add(it.youtubeId) }
-        .take(RADIO_BATCH)
-        .map { TrackInfo(it.youtubeId, it.title, it.durationMs) }
-}
+/** Most of the room's seeds whose mixes one radio answer looks up. */
+private const val RADIO_VIBE_MIXES = 4
+/** How many of the user's favourites' mixes go into a radio answer. */
+private const val RADIO_OWN_MIXES = 2
+/** One mix lookup for the radio may take this long. */
+private const val RADIO_MIX_TIMEOUT_MS = 15_000L

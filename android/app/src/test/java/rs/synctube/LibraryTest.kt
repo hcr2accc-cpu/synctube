@@ -272,4 +272,59 @@ class LibraryTest {
         assertEquals(ListenTimer.MAX_STEP_MS, t.heardMs)
         assertFalse(t.tick(null, true, null, 3_701_000))
     }
+
+    // ----- taste and radio -----
+
+    private fun chan(n: Int, c: String) = song(n).copy(channel = c)
+
+    @Test fun skipsCountAgainstASongAndItsChannel() {
+        val l = Library()
+        l.record(chan(1, "Good"), true, now)
+        l.record(chan(2, "Good"), true, now)
+        l.record(chan(3, "Bad"), false, now)
+        l.recordSkip(chan(3, "Bad"), now)
+        l.recordSkip(song(4), now)
+        assertTrue(l.disliked(id(4), now))
+        assertTrue(l.seeds(emptyList(), now) { 0.5 }.none { it.song.youtubeId == id(4) })
+        val recs = l.rank(emptyList(), listOf(Mix(1.0, listOf(chan(10, "bad"), chan(11, "good"), song(4)))), emptyList(), now)
+        assertEquals(listOf(id(11), id(10)), ids(recs))
+    }
+
+    @Test fun recsHoldAtMostTwoPerChannel() {
+        val mix = Mix(1.0, (10..14).map { chan(it, "Same") })
+        assertEquals(2, Library().rank(emptyList(), listOf(mix), emptyList(), now).size)
+    }
+
+    @Test fun mixesAreCachedForAWhile() {
+        val dir = tmp.newFolder()
+        val l = Library.load(dir)
+        l.record(song(1), false, now)
+        l.storeMix(id(1), listOf(chan(1, "Ch"), song(2)), now)
+        l.saveMixes()
+        val back = Library.load(dir)
+        assertEquals(2, back.cachedMix(id(1), now + day)?.size)
+        assertNull(back.cachedMix(id(1), now + 4 * day))
+        assertEquals("ch", l.history.songs.getValue(id(1)).channel)
+    }
+
+    @Test fun radioPrefersSongsThatFitRoomAndUser() {
+        val l = Library()
+        l.recordSkip(song(5), now)
+        val vibe = listOf(Mix(1.0, listOf(song(1), song(2), song(3), song(5))))
+        val personal = listOf(Mix(1.0, listOf(song(3), chan(9, "Elsewhere"))))
+        val out = l.radioRank(vibe, personal, setOf(id(1)), now)
+        val got = out.map { it.first.youtubeId }
+        assertEquals(id(3), got.first())
+        assertEquals(1000, out.first().second)
+        assertFalse(id(1) in got || id(5) in got)
+        assertEquals(id(9), got.last())
+    }
+
+    @Test fun oldHistoryWithoutNewFieldsLoads() {
+        val dir = tmp.newFolder()
+        File(dir, "history.json").writeText("""{"songs":{"video000001":{"title":"a","plays":2,"score":2.0,"last_unix":5}}}""")
+        val h = Library.load(dir).history.songs.getValue("video000001")
+        assertEquals(0, h.skips)
+        assertNull(h.channel)
+    }
 }

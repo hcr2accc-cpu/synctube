@@ -120,9 +120,21 @@ sealed class ClientMsg {
     @Serializable @SerialName("SetRadio")
     data class SetRadio(val on: Boolean) : ClientMsg()
 
+    /** Answer to a RadioRequest that carried a vibe: suggestions, best first. */
+    @Serializable @SerialName("RadioCandidates")
+    data class RadioCandidates(@SerialName("request_id") val requestId: Long, val songs: List<RadioCandidate>) : ClientMsg()
+
     @Serializable @SerialName("Leave")
     data object Leave : ClientMsg()
 }
+
+/** A song the room's radio is built around; [weight] in thousandths. */
+@Serializable
+data class RadioSeed(@SerialName("youtube_id") val youtubeId: String, val weight: Int)
+
+/** A song suggested for the room's radio; [score] 0..1000. */
+@Serializable
+data class RadioCandidate(val track: TrackInfo, val channel: String? = null, val score: Int)
 
 @Serializable
 sealed class ServerMsg {
@@ -150,8 +162,18 @@ sealed class ServerMsg {
     @Serializable @SerialName("Toast")
     data class Toast(val message: String) : ServerMsg()
 
+    /**
+     * Radio: suggest songs. Newer servers send the room's [vibe] (the seeds
+     * for this member, weighted) and songs to [avoid]; then the answer is
+     * RadioCandidates, otherwise AddResolved.
+     */
     @Serializable @SerialName("RadioRequest")
-    data class RadioRequest(@SerialName("request_id") val requestId: Long, val seeds: List<String>) : ServerMsg()
+    data class RadioRequest(
+        @SerialName("request_id") val requestId: Long,
+        val seeds: List<String>,
+        val vibe: List<RadioSeed> = emptyList(),
+        val avoid: List<String> = emptyList(),
+    ) : ServerMsg()
 }
 
 object Wire {

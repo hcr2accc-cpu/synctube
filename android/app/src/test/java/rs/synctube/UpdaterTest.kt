@@ -38,15 +38,15 @@ class UpdaterTest {
     }
 
     @Test
-    fun radioPickSkipsQueuedAndRepeats() {
-        val songs = listOf("a", "b", "b", "c", "d", "e", "f", "g").map { Song(it, it, 1000) }
-        assertEquals(listOf("b", "c", "d", "e", "f"), radioPick(songs, setOf("a")).map { it.youtubeId })
-    }
-
-    @Test
     fun radioMessages() {
         val m = Wire.decode("""{"type":"RadioRequest","request_id":4,"seeds":["dQw4w9WgXcQ"]}""")
         assertEquals(ServerMsg.RadioRequest(4, listOf("dQw4w9WgXcQ")), m)
+        val v = Wire.decode("""{"type":"RadioRequest","request_id":5,"seeds":["a"],"vibe":[{"youtube_id":"a","weight":1000}],"avoid":["b"]}""")
+        assertEquals(ServerMsg.RadioRequest(5, listOf("a"), listOf(RadioSeed("a", 1000)), listOf("b")), v)
+        assertEquals(
+            """{"type":"RadioCandidates","request_id":5,"songs":[{"track":{"youtube_id":"x","title":"t","duration_ms":1000},"score":7}]}""",
+            Wire.encode(ClientMsg.RadioCandidates(5, listOf(RadioCandidate(TrackInfo("x", "t", 1000), null, 7)))),
+        )
         val st = Wire.decode("""{"type":"State","room_state":{"name":"a","radio":true}}""") as ServerMsg.State
         assertEquals(true, st.roomState.radio)
         val old = Wire.decode("""{"type":"State","room_state":{"name":"a"}}""") as ServerMsg.State

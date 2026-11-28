@@ -1,19 +1,21 @@
 //! One tokio task per room. All state mutations happen here, so there are no
 //! lock races between connections.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use shared::limits::{clamp_chars, MAX_QUEUE, MAX_TITLE_CHARS};
 use shared::youtube::{is_valid_video_id, parse_youtube_url, playlist_url, watch_url, YoutubeRef};
 use shared::{
-    ClientMsg, Member, MemberSync, PlayStatus, PlaybackState, RoomState, ServerMsg, Track,
+    ClientMsg, Member, MemberSync, PlayStatus, PlaybackState, RadioCandidate, RoomState, ServerMsg,
+    Track,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::conn::Out;
+use crate::radio::{self, Played};
 use crate::{now_ms, strings, AppState};
 
 /// Longest track duration accepted from clients (24 h).
@@ -22,8 +24,8 @@ const MAX_DURATION_MS: u64 = 24 * 60 * 60 * 1000;
 const RESOLVE_TTL: Duration = Duration::from_secs(180);
 /// Radio adds at most this many songs at a time.
 const RADIO_BATCH: usize = 5;
-/// Radio sends at most this many recent songs as seeds.
-const RADIO_SEEDS: usize = 5;
+/// How many songs that left the player the room remembers for the radio.
+const MAX_PLAYED: usize = 200;
 /// Max outstanding resolve requests per connection.
 const MAX_PENDING_PER_CONN: usize = 5;
 /// "Previous" restarts the current track when it played longer than this.
@@ -59,10 +61,13 @@ struct MemberConn {
     radio: bool,
 }
 
-/// An outstanding `RadioRequest`.
-struct RadioAsk {
+/// A `RadioRequest` sent to every radio member at once.
+struct RadioRound {
     request_id: u64,
-    conn: Uuid,
+    /// Members that have not answered yet.
+    waiting: HashSet<Uuid>,
+    /// Suggestions per member, in the order they answered.
+    answers: Vec<Vec<RadioCandidate>>,
     deadline: Instant,
 }
 
@@ -90,7 +95,11 @@ struct Room {
     empty_since: Option<Instant>,
     dirty: bool,
     radio: bool,
-    radio_ask: Option<RadioAsk>,
+    radio_round: Option<RadioRound>,
+    /// Songs that left the player, oldest first (the room's vibe).
+    played: VecDeque<Played>,
+    /// Channels of the songs the radio added, so the next batch differs.
+    radio_channels: HashMap<String, String>,
     /// Members already asked to refill after the queue track `radio_for`.
     radio_tried: HashSet<Uuid>,
     radio_for: Option<Uuid>,
@@ -118,7 +127,9 @@ pub(crate) async fn run_room(
         empty_since: Some(Instant::now()),
         dirty: false,
         radio: false,
-        radio_ask: None,
+        radio_round: None,
+        played: VecDeque::new(),
+        radio_channels: HashMap::new(),
         radio_tried: HashSet::new(),
         radio_for: None,
         radio_turn: 0,
@@ -254,8 +265,8 @@ impl Room {
         if let Some(b) = &self.barrier {
             consider(b.deadline);
         }
-        if let Some(a) = &self.radio_ask {
-            consider(a.deadline);
+        if let Some(r) = &self.radio_round {
+            consider(r.deadline);
         }
         if let Some(end_ms) = self.auto_advance_at_ms() {
             let now = now_ms();
@@ -288,9 +299,9 @@ impl Room {
             tracing::debug!(room = %self.name, "ready barrier timed out");
             self.go_playing(self.cfg().start_lead_ms);
         }
-        if self.radio_ask.as_ref().is_some_and(|a| now >= a.deadline) {
-            tracing::debug!(room = %self.name, "radio request timed out");
-            self.radio_ask = None;
+        if self.radio_round.as_ref().is_some_and(|r| now >= r.deadline) {
+            tracing::debug!(room = %self.name, "radio round timed out");
+            self.finish_radio();
         }
         if self.auto_advance_at_ms().is_some_and(|t| now_ms() >= t) {
             tracing::debug!(room = %self.name, "auto-advance on server timeline");
@@ -302,6 +313,9 @@ impl Room {
 
     /// Loads track `idx` paused at `position_ms` and waits for `Ready`.
     fn begin_loading(&mut self, idx: usize, position_ms: u64, timeout: Duration) {
+        if self.queue.get(idx).map(|t| t.id) != self.current_track().map(|t| t.id) {
+            self.note_current_end();
+        }
         let version = self.playback.version + 1;
         self.playback = PlaybackState {
             track_index: Some(idx),
@@ -352,6 +366,7 @@ impl Room {
     }
 
     fn stop(&mut self) {
+        self.note_current_end();
         self.barrier = None;
         self.playback = PlaybackState {
             track_index: None,
@@ -476,8 +491,11 @@ impl Room {
         };
         let m = self.members.remove(pos);
         self.pending.retain(|_, (c, _)| *c != conn);
-        if self.radio_ask.as_ref().is_some_and(|a| a.conn == conn) {
-            self.radio_ask = None;
+        if let Some(r) = &mut self.radio_round {
+            r.waiting.remove(&conn);
+            if r.waiting.is_empty() {
+                self.finish_radio();
+            }
         }
         tracing::info!(room = %self.name, name = %m.name, members = self.members.len(), "member left");
         if self.members.is_empty() {
@@ -527,6 +545,9 @@ impl Room {
             ClientMsg::Add { url } => self.add(conn, &url),
             ClientMsg::AddResolved { request_id, tracks } => {
                 self.add_resolved(conn, request_id, tracks)
+            }
+            ClientMsg::RadioCandidates { request_id, songs } => {
+                self.radio_answer(conn, request_id, songs)
             }
             ClientMsg::Duration {
                 youtube_id,
@@ -662,11 +683,11 @@ impl Room {
 
     fn add_resolved(&mut self, conn: Uuid, request_id: u64, tracks: Vec<shared::TrackInfo>) {
         if self
-            .radio_ask
+            .radio_round
             .as_ref()
-            .is_some_and(|a| a.request_id == request_id && a.conn == conn)
+            .is_some_and(|r| r.request_id == request_id && r.waiting.contains(&conn))
         {
-            return self.radio_resolved(tracks);
+            return self.radio_answer(conn, request_id, radio::from_tracks(tracks));
         }
         match self.pending.get(&request_id) {
             Some((c, t)) if *c == conn && t.elapsed() < RESOLVE_TTL => {
@@ -718,11 +739,37 @@ impl Room {
 
     // ----- radio ----------------------------------------------------------------
 
-    /// Asks one member for similar songs when the radio is on and the queue
-    /// is about to run out (the current song is the last one) or already has.
-    /// Each member is asked at most once per queue end, one at a time.
+    fn current_track(&self) -> Option<&Track> {
+        self.playback.track_index.and_then(|i| self.queue.get(i))
+    }
+
+    /// Remembers the song leaving the player, and whether it was heard or
+    /// skipped (for the room's vibe).
+    fn note_current_end(&mut self) {
+        if self.playback.status == PlayStatus::Stopped {
+            return;
+        }
+        let Some(t) = self.current_track() else {
+            return;
+        };
+        let pos = self.current_position(now_ms());
+        let p = Played {
+            youtube_id: t.youtube_id.clone(),
+            human: t.added_by != strings::RADIO_ADDED_BY,
+            heard: radio::was_heard(pos, t.duration_ms),
+        };
+        if self.played.len() >= MAX_PLAYED {
+            self.played.pop_front();
+        }
+        self.played.push_back(p);
+    }
+
+    /// When the radio is on and the queue is about to run out (the current
+    /// song is the last one) or already has, asks every radio member at once
+    /// for songs that fit the room. Each member is asked at most once per
+    /// queue end.
     fn maybe_fill_radio(&mut self) {
-        if !self.radio || self.radio_ask.is_some() || self.queue.len() >= MAX_QUEUE {
+        if !self.radio || self.radio_round.is_some() || self.queue.len() >= MAX_QUEUE {
             return;
         }
         let Some(last) = self.queue.last().map(|t| t.id) else {
@@ -739,71 +786,129 @@ impl Room {
             self.radio_for = Some(last);
             self.radio_tried.clear();
         }
-        let candidates: Vec<Uuid> = self
+        let mut asked: Vec<Uuid> = self
             .members
             .iter()
             .filter(|m| m.radio && !self.radio_tried.contains(&m.id))
             .map(|m| m.id)
             .collect();
-        if candidates.is_empty() {
+        if asked.is_empty() {
             return;
         }
-        let conn = candidates[self.radio_turn % candidates.len()];
+        // Who gets the heaviest seeds goes round.
+        let turn = self.radio_turn % asked.len();
+        asked.rotate_left(turn);
         self.radio_turn = self.radio_turn.wrapping_add(1);
-        self.radio_tried.insert(conn);
-        let end = self
-            .playback
-            .track_index
-            .map_or(self.queue.len(), |i| i + 1);
-        let start = end.saturating_sub(RADIO_SEEDS);
-        let seeds: Vec<String> = self.queue[start..end]
-            .iter()
-            .map(|t| t.youtube_id.clone())
-            .collect();
+
+        let played: Vec<Played> = self.played.iter().cloned().collect();
+        let upcoming = match self.playback.track_index {
+            Some(i) => &self.queue[i.min(self.queue.len())..],
+            None => &[][..],
+        };
+        let (mut vibe, avoid) = radio::vibe(&played, upcoming, strings::RADIO_ADDED_BY);
+        if vibe.is_empty() {
+            // Nothing heard yet: the last song is all there is.
+            let last = &self.queue[self.queue.len() - 1..];
+            vibe = radio::vibe(&[], last, strings::RADIO_ADDED_BY).0;
+        }
+        if vibe.is_empty() {
+            return;
+        }
         let request_id = self.next_request_id;
         self.next_request_id += 1;
-        self.radio_ask = Some(RadioAsk {
+        let n = asked.len();
+        for (j, &conn) in asked.iter().enumerate() {
+            self.radio_tried.insert(conn);
+            let mine = radio::share(&vibe, j, n);
+            // Old clients read `seeds`, newest (= heaviest) last.
+            let seeds = mine.iter().rev().map(|s| s.youtube_id.clone()).collect();
+            self.send_to(
+                conn,
+                &ServerMsg::RadioRequest {
+                    request_id,
+                    seeds,
+                    vibe: mine,
+                    avoid: avoid.clone(),
+                },
+            );
+        }
+        tracing::debug!(room = %self.name, request_id, members = n, "radio round");
+        self.radio_round = Some(RadioRound {
             request_id,
-            conn,
+            waiting: asked.into_iter().collect(),
+            answers: Vec::new(),
             deadline: Instant::now() + self.cfg().radio_timeout,
         });
-        tracing::debug!(room = %self.name, request_id, "radio request");
-        self.send_to(conn, &ServerMsg::RadioRequest { request_id, seeds });
     }
 
-    /// Songs a member found for the radio. An empty or useless answer is not
-    /// shown to anyone; the next member is asked instead.
-    fn radio_resolved(&mut self, tracks: Vec<shared::TrackInfo>) {
-        self.radio_ask = None;
+    /// One member's suggestions. The round ends once everyone answered, or
+    /// `radio_gather` after the first useful answer.
+    fn radio_answer(&mut self, conn: Uuid, request_id: u64, songs: Vec<RadioCandidate>) {
+        let gather = self.cfg().radio_gather;
+        let Some(r) = &mut self.radio_round else {
+            return;
+        };
+        if r.request_id != request_id || !r.waiting.remove(&conn) {
+            return;
+        }
+        let useful = !songs.is_empty();
+        r.answers.push(songs);
+        if r.waiting.is_empty() {
+            self.finish_radio();
+        } else if useful {
+            r.deadline = r.deadline.min(Instant::now() + gather);
+        }
+    }
+
+    /// Merges what the members suggested and queues the best songs. An empty
+    /// round is not shown to anyone.
+    fn finish_radio(&mut self) {
+        let Some(round) = self.radio_round.take() else {
+            return;
+        };
         if !self.radio {
             return;
         }
-        let mut seen: HashSet<String> = self.queue.iter().map(|t| t.youtube_id.clone()).collect();
         let room_left = MAX_QUEUE.saturating_sub(self.queue.len());
-        let new: Vec<Track> = tracks
-            .into_iter()
-            .filter(|t| is_valid_video_id(&t.youtube_id) && seen.insert(t.youtube_id.clone()))
-            .take(RADIO_BATCH.min(room_left))
-            .map(|t| {
-                let title = clamp_chars(&t.title, MAX_TITLE_CHARS);
-                Track {
-                    id: Uuid::new_v4(),
-                    title: if title.is_empty() {
-                        t.youtube_id.clone()
-                    } else {
-                        title
-                    },
-                    youtube_id: t.youtube_id,
-                    duration_ms: t.duration_ms.filter(|d| *d > 0 && *d <= MAX_DURATION_MS),
-                    added_by: strings::RADIO_ADDED_BY.to_string(),
-                }
-            })
-            .collect();
-        if new.is_empty() {
+        let mut avoid: HashSet<String> = self.queue.iter().map(|t| t.youtube_id.clone()).collect();
+        avoid.extend(self.played.iter().map(|p| p.youtube_id.clone()));
+        let last_channel = self
+            .queue
+            .last()
+            .and_then(|t| self.radio_channels.get(&t.youtube_id))
+            .cloned();
+        let picked = radio::merge(
+            &round.answers,
+            &avoid,
+            last_channel.as_deref(),
+            RADIO_BATCH.min(room_left),
+        );
+        if picked.is_empty() {
             return;
+        }
+        let mut new = Vec::with_capacity(picked.len());
+        for (t, channel) in picked {
+            let title = clamp_chars(&t.title, MAX_TITLE_CHARS);
+            if let Some(c) = channel {
+                self.radio_channels.insert(t.youtube_id.clone(), c);
+            }
+            new.push(Track {
+                id: Uuid::new_v4(),
+                title: if title.is_empty() {
+                    t.youtube_id.clone()
+                } else {
+                    title
+                },
+                youtube_id: t.youtube_id,
+                duration_ms: t.duration_ms.filter(|d| *d > 0 && *d <= MAX_DURATION_MS),
+                added_by: strings::RADIO_ADDED_BY.to_string(),
+            });
         }
         let first_new = self.queue.len();
         self.queue.extend(new);
+        let queued: HashSet<&str> = self.queue.iter().map(|t| t.youtube_id.as_str()).collect();
+        self.radio_channels
+            .retain(|id, _| queued.contains(id.as_str()));
         self.touch();
         if self.playback.status == PlayStatus::Stopped {
             self.start_track(first_new);
@@ -833,6 +938,9 @@ impl Room {
         let Some(idx) = self.queue.iter().position(|t| t.id == track_id) else {
             return;
         };
+        if self.playback.track_index == Some(idx) {
+            self.note_current_end();
+        }
         self.queue.remove(idx);
         self.touch();
         match self.playback.track_index {

@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use server::Config;
-use shared::{ClientMsg, Member, MemberSync, PlayStatus, RoomState, ServerMsg, TrackInfo};
+use shared::{
+    ClientMsg, Member, MemberSync, PlayStatus, RadioCandidate, RadioSeed, RoomState, ServerMsg,
+    TrackInfo,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -849,6 +852,7 @@ async fn status_is_relayed_in_members() {
 fn radio_cfg() -> Config {
     Config {
         radio_timeout: Duration::from_millis(500),
+        radio_gather: Duration::from_millis(200),
         ..fast_cfg()
     }
 }
@@ -861,7 +865,9 @@ async fn radio_request(c: &mut Client) -> (u64, Vec<String>) {
         })
         .await
     {
-        ServerMsg::RadioRequest { request_id, seeds } => (request_id, seeds),
+        ServerMsg::RadioRequest {
+            request_id, seeds, ..
+        } => (request_id, seeds),
         _ => unreachable!(),
     }
 }
@@ -966,8 +972,29 @@ async fn radio_restarts_a_stopped_room() {
     assert!(st.waiting_for_ready);
 }
 
+/// Waits for a `RadioRequest` and returns it whole.
+async fn radio_request_full(c: &mut Client) -> (u64, Vec<RadioSeed>, Vec<String>) {
+    match c.wait_for("RadioRequest", is_radio_request).await {
+        ServerMsg::RadioRequest {
+            request_id,
+            vibe,
+            avoid,
+            ..
+        } => (request_id, vibe, avoid),
+        _ => unreachable!(),
+    }
+}
+
+fn cand(id: &str, score: u32, channel: &str) -> RadioCandidate {
+    RadioCandidate {
+        track: track(id, Some(200_000)),
+        channel: Some(channel.into()),
+        score,
+    }
+}
+
 #[tokio::test]
-async fn radio_asks_the_next_member_when_one_is_silent_or_empty() {
+async fn radio_asks_everyone_and_merges_their_songs() {
     let (url, _) = start(radio_cfg()).await;
     let mut a = Client::join_radio(&url, "radio4", "Ana").await;
     let mut b = Client::join_radio(&url, "radio4", "Bojan").await;
@@ -979,22 +1006,116 @@ async fn radio_asks_the_next_member_when_one_is_silent_or_empty() {
     a.wait_state("one song", |s| s.queue.len() == 1).await;
     a.send(ClientMsg::SetRadio { on: true }).await;
 
-    // Whoever is asked first stays silent; the other one gets asked after the timeout.
-    let first_a = tokio::select! {
-        _ = radio_request(&mut a) => true,
-        _ = radio_request(&mut b) => false,
-    };
-    let asked_second = if first_a { &mut b } else { &mut a };
-    let (request_id, _) = radio_request(asked_second).await;
-    // An empty answer is not an error.
-    asked_second
-        .send(ClientMsg::AddResolved {
-            request_id,
-            tracks: vec![],
+    let (ida, vibe_a, avoid) = radio_request_full(&mut a).await;
+    let (idb, _, _) = radio_request_full(&mut b).await;
+    assert_eq!(ida, idb, "one round for everyone");
+    assert_eq!(vibe_a[0].youtube_id, "aaaaaaaaaaa");
+    assert!(avoid.contains(&"aaaaaaaaaaa".to_string()));
+
+    a.send(ClientMsg::RadioCandidates {
+        request_id: ida,
+        songs: vec![
+            cand("xxxxxxxxxxx", 1000, "X"),
+            cand("yyyyyyyyyyy", 700, "Y"),
+        ],
+    })
+    .await;
+    b.send(ClientMsg::RadioCandidates {
+        request_id: idb,
+        songs: vec![
+            cand("qqqqqqqqqqq", 1000, "Q"),
+            cand("yyyyyyyyyyy", 700, "Y"),
+        ],
+    })
+    .await;
+    let st = a.wait_state("radio songs", |s| s.queue.len() == 4).await;
+    // Both liked it: it comes first.
+    assert_eq!(st.queue[1].youtube_id, "yyyyyyyyyyy");
+    assert!(st
+        .queue
+        .iter()
+        .all(|t| t.youtube_id != "aaaaaaaaaaa" || t.added_by == "Ana"));
+    assert_eq!(st.queue[1].added_by, "Radio");
+}
+
+#[tokio::test]
+async fn radio_does_not_wait_for_a_silent_member() {
+    let (url, _) = start(radio_cfg()).await;
+    let mut a = Client::join_radio(&url, "radio5", "Ana").await;
+    let mut b = Client::join_radio(&url, "radio5", "Bojan").await;
+    a.add(
+        "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+        vec![track("aaaaaaaaaaa", Some(200_000))],
+    )
+    .await;
+    a.wait_state("one song", |s| s.queue.len() == 1).await;
+    a.send(ClientMsg::SetRadio { on: true }).await;
+    let (id, _, _) = radio_request_full(&mut a).await;
+    radio_request_full(&mut b).await;
+    // Bojan never answers; Ana's songs come in after the gather time.
+    a.send(ClientMsg::RadioCandidates {
+        request_id: id,
+        songs: vec![cand("xxxxxxxxxxx", 1000, "X")],
+    })
+    .await;
+    a.wait_state("radio song", |s| s.queue.len() == 2).await;
+}
+
+#[tokio::test]
+async fn radio_empty_round_is_quiet_and_not_repeated() {
+    let (url, _) = start(radio_cfg()).await;
+    let mut a = Client::join_radio(&url, "radio6", "Ana").await;
+    let mut b = Client::join_radio(&url, "radio6", "Bojan").await;
+    a.add(
+        "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+        vec![track("aaaaaaaaaaa", Some(200_000))],
+    )
+    .await;
+    a.wait_state("one song", |s| s.queue.len() == 1).await;
+    a.send(ClientMsg::SetRadio { on: true }).await;
+    let (id, _, _) = radio_request_full(&mut a).await;
+    radio_request_full(&mut b).await;
+    a.send(ClientMsg::RadioCandidates {
+        request_id: id,
+        songs: vec![],
+    })
+    .await;
+    // Old-style empty answer.
+    b.send(ClientMsg::AddResolved {
+        request_id: id,
+        tracks: vec![],
+    })
+    .await;
+    let msgs = a.drain(Duration::from_millis(800)).await;
+    assert!(!msgs.iter().any(|m| matches!(m, ServerMsg::Error { .. })));
+    // Both were asked for this queue end: nobody is asked again.
+    assert!(!msgs.iter().any(is_radio_request));
+}
+
+#[tokio::test]
+async fn radio_vibe_remembers_what_was_played() {
+    let (url, _) = start(radio_cfg()).await;
+    let mut a = Client::join_radio(&url, "radio7", "Ana").await;
+    a.add("https://youtu.be/aaaaaaaaaaa", three_tracks()).await;
+    a.wait_state("three songs", |s| s.queue.len() == 3).await;
+    a.send(ClientMsg::SetRadio { on: true }).await;
+    for i in 1..3 {
+        let st = a.wait_state("loading", |s| s.waiting_for_ready).await;
+        a.send(ClientMsg::Next {
+            version: Some(st.playback.version),
         })
         .await;
-    let msgs = asked_second.drain(Duration::from_millis(800)).await;
-    assert!(!msgs.iter().any(|m| matches!(m, ServerMsg::Error { .. })));
-    // Both were tried for this queue end: nobody is asked again.
-    assert!(!msgs.iter().any(is_radio_request));
+        if i < 2 {
+            a.wait_state("next", |s| s.playback.track_index == Some(i))
+                .await;
+        }
+    }
+    // The request goes out with the state that makes the last song current.
+    let (_, vibe, avoid) = radio_request_full(&mut a).await;
+    // The song being played weighs most; the skipped ones people added stay in.
+    assert_eq!(vibe[0].youtube_id, "ccccccccccc");
+    assert_eq!(vibe.len(), 3);
+    for id in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] {
+        assert!(avoid.contains(&id.to_string()));
+    }
 }

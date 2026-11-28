@@ -105,6 +105,26 @@ pub fn parse_youtube_url(input: &str) -> Option<YoutubeRef> {
     }
 }
 
+/// "Song (Official Video) [4K]" and "song" are the same song.
+pub fn title_key(title: &str) -> String {
+    let mut depth = 0usize;
+    let mut out = String::new();
+    for c in title.to_lowercase().chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let key = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if key.is_empty() {
+        title.to_lowercase()
+    } else {
+        key
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
