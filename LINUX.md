@@ -10,7 +10,7 @@
    cd synctube
    ./synctube
    ```
-3. Upiši ime sobe (isto kao ostali) i svoj nadimak, pa klikni **Poveži se**.
+3. Pod **Napredno** nalepi adresu servera koju si dobio, upiši ime sobe (isto kao ostali) i svoj nadimak, pa klikni **Poveži se**.
 
 yt-dlp se sam preuzme pri prvom pokretanju u `~/.config/synctube/bin/`.
 Podešavanja i log su u `~/.config/synctube/`.
