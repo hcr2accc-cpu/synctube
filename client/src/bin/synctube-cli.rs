@@ -9,7 +9,7 @@
 //! The user's playlists (kept in --data-dir): pl | pl-save <name> <queue n> |
 //! pl-yt <name> <playlist url> | pl-queue <name> | pl-del <name> | rec | forget
 //!
-//! YouTube login (with --cookies-from-browser): login (result in `status`)
+//! YouTube login (with --cookies-from-browser or --cookies): login (result in `status`)
 
 use std::io::BufRead;
 use std::sync::Arc;
@@ -69,6 +69,12 @@ fn parse_args() -> Result<Args, String> {
                 a.audio_offset_ms = val()?.parse().map_err(|_| "bad --audio-offset")?
             }
             "--cookies-from-browser" => a.login_browser = Some(val()?),
+            "--cookies" => {
+                // Imports a cookies.txt export, as the GUI does.
+                let path = std::path::PathBuf::from(val()?);
+                client::cookies::import(&path)?;
+                a.login_browser = Some(client::cookies::FILE_LOGIN.into());
+            }
             "--data-dir" => a.data_dir = Some(val()?.into()),
             "--volume" => a.volume = val()?.parse().map_err(|_| "bad --volume")?,
             "--status-every" => {
@@ -78,7 +84,7 @@ fn parse_args() -> Result<Args, String> {
             "-h" | "--help" => {
                 println!(
                     "synctube-cli --server URL --room ROOM --name NAME [--password P] \
-                     [--fake-audio] [--fake-rate R] [--no-update] [--normalize] [--low-latency] [--audio-offset MS] [--cookies-from-browser BROWSER] [--volume 0-100] [--data-dir DIR] [--status-every SECS]"
+                     [--fake-audio] [--fake-rate R] [--no-update] [--normalize] [--low-latency] [--audio-offset MS] [--cookies-from-browser BROWSER | --cookies FILE] [--volume 0-100] [--data-dir DIR] [--status-every SECS]"
                 );
                 std::process::exit(0);
             }

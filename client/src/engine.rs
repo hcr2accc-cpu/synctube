@@ -449,7 +449,7 @@ enum TaskResult {
     },
     /// The YouTube login check, for this browser.
     Login {
-        browser: Option<String>,
+        seq: u64,
         result: Result<(), String>,
     },
 }
@@ -549,6 +549,8 @@ struct Engine {
     measuring: HashSet<String>,
     /// Bumped per search, so a slow old search never replaces a newer one.
     search_seq: u64,
+    /// Number of the latest YouTube login check.
+    login_seq: u64,
     /// Not retried (until the app restarts), so a bad stream is scanned once.
     measure_failed: HashSet<String>,
     /// Scanned again once with a fresh URL (a failed scan often means the
@@ -695,6 +697,7 @@ impl Engine {
             gains: HashMap::new(),
             measuring: HashSet::new(),
             search_seq: 0,
+            login_seq: 0,
             measure_failed: HashSet::new(),
             measure_retried: HashSet::new(),
             measuring_ahead: None,
@@ -1007,10 +1010,11 @@ impl Engine {
                 let r = self.resolver.clone();
                 let tx = self.task_tx.clone();
                 self.view.login = LoginCheck::Checking;
+                self.login_seq += 1;
+                let seq = self.login_seq;
                 tokio::spawn(async move {
-                    let browser = r.login_browser();
                     let result = r.check_login().await;
-                    let _ = tx.send(TaskResult::Login { browser, result });
+                    let _ = tx.send(TaskResult::Login { seq, result });
                 });
             }
             Command::SetTools(tools) => {
@@ -1309,9 +1313,10 @@ impl Engine {
                 self.view.ytdlp_version = v;
                 self.view.ytdlp_updating = false;
             }
-            TaskResult::Login { browser, result } => {
-                // A check for a browser that is no longer chosen is stale.
-                if browser == self.resolver.login_browser() {
+            TaskResult::Login { seq, result } => {
+                // Only the latest check counts (an earlier one may have
+                // checked a login that was replaced since).
+                if seq == self.login_seq {
                     self.view.login = match result {
                         Ok(()) => LoginCheck::Ok,
                         Err(e) => {

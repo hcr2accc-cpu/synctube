@@ -251,8 +251,24 @@ pub const LOW_LATENCY_EXPLAIN: &str = "Sat se meri 4 puta u sekundi, a odstupanj
 pub const AUDIO_OFFSET_TITLE: &str = "Kašnjenje zvuka";
 pub const AUDIO_OFFSET_EXPLAIN: &str = "Ako tvoj zvuk kasni za ostalima (npr. Bluetooth slušalice), pomeri udesno dok se ne poklopi. Važi samo za ovaj uređaj.";
 pub const LOGIN_TITLE: &str = "YouTube nalog";
-pub const LOGIN_EXPLAIN: &str = "Koristi YouTube prijavu iz izabranog browsera. Sa njom se puštaju pesme ograničene na 18+ (ako je nalogu potvrđeno da je punoletan), a sa YouTube Premium nalogom zvuk je u boljem kvalitetu (256 kbps) kad ga pesma ima. Važi samo za tebe; ostali u sobi slušaju sa svojim nalogom ili bez njega.";
-pub const LOGIN_HINT: &str = "Prijavi se na youtube.com u tom browseru. Najbolje je Firefox: novije verzije Chrome-a i Edge-a na Windows-u zaključavaju prijavu, pa se iz njih obično ne može pročitati ni kad su zatvoreni.";
+pub const LOGIN_EXPLAIN: &str = "Koristi tvoju YouTube prijavu. Sa njom se puštaju pesme ograničene na 18+ (ako je nalogu potvrđeno da je punoletan), a sa YouTube Premium nalogom zvuk je u boljem kvalitetu (256 kbps) kad ga pesma ima. Važi samo za tebe; ostali u sobi slušaju sa svojim nalogom ili bez njega.";
+pub const LOGIN_HINT: &str = "Prijavi se na youtube.com u tom browseru. SyncTube prijavu čita sam, i dok je browser otvoren.";
+pub const COOKIES_PILL: &str = "Brave / Chrome / Edge";
+pub const COOKIES_FILE_PILL: &str = "Iz fajla (cookies.txt)";
+pub const COOKIES_WHY: &str = "Iz Brave-a, Chrome-a i Edge-a prijava se na Windows-u ne može pročitati direktno, pa je uvoziš iz fajla:";
+pub const COOKIES_STEPS: &str = "1. U browser dodaj dodatak „Get cookies.txt LOCALLY“ (Chrome Web Store).\n2. Otvori youtube.com dok si prijavljen, klikni na dodatak pa na „Export“. Fajl se sačuva u Preuzimanja (Downloads).\n3. Klikni „Uvezi iz Preuzimanja“ ili prevuci fajl ovde.\nUvozi se samo YouTube prijava; posle uvoza obriši fajl iz Preuzimanja. Kad prijava istekne, ponovi korake 2 i 3.";
+pub const COOKIES_IMPORT: &str = "Uvezi iz Preuzimanja";
+pub const COOKIES_REMOVE: &str = "Ukloni uvezenu prijavu";
+pub const COOKIES_IMPORTED: &str = "Prijava je uvezena.";
+pub const COOKIES_NOT_IMPORTED: &str =
+    "Prijava još nije uvezena. Izvezi cookies.txt sa youtube.com i klikni „Uvezi iz Preuzimanja“.";
+pub const COOKIES_NOT_FOUND: &str = "U Preuzimanjima nema fajla sa kolačićima (ime mu sadrži „cookies“ i završava se na .txt). Izvezi ga dodatkom sa youtube.com.";
+pub const COOKIES_NO_YOUTUBE: &str =
+    "U fajlu nema YouTube kolačića. Izvezi ga dok je otvoren youtube.com.";
+pub const COOKIES_SIGNED_OUT: &str =
+    "Fajl je izvezen bez prijave. Prijavi se na youtube.com pa ga izvezi ponovo.";
+pub const COOKIES_UNREADABLE: &str = "Ne mogu da pročitam uvezeni fajl. Izvezi ga ponovo i uvezi.";
+pub const COOKIES_EXPIRED: &str = "Uvezena prijava je istekla ili nije važeća. Izvezi cookies.txt ponovo sa youtube.com i uvezi ga.";
 pub const LOGIN_CHECK: &str = "Proveri prijavu";
 pub const LOGIN_CHECKING: &str = "Proveravam…";
 pub const LOGIN_OK: &str = "Prijava radi.";

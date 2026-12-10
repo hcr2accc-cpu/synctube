@@ -98,15 +98,27 @@ struct Inner {
 const BACKGROUND_RESOLVES: usize = 1;
 
 /// Browsers yt-dlp can read the YouTube login from (`--cookies-from-browser`),
-/// as (yt-dlp name, display name).
+/// as (yt-dlp name, display name). On Windows only Firefox: Chromium
+/// browsers lock and app-bound-encrypt their cookies there, so their users
+/// import a cookies.txt export instead (see [`crate::cookies`]).
+#[cfg(windows)]
+pub const LOGIN_BROWSERS: &[(&str, &str)] = &[("firefox", "Firefox")];
+#[cfg(not(windows))]
 pub const LOGIN_BROWSERS: &[(&str, &str)] = &[
     ("firefox", "Firefox"),
     ("chrome", "Chrome"),
+    ("chromium", "Chromium"),
     ("edge", "Edge"),
     ("brave", "Brave"),
     ("opera", "Opera"),
     ("vivaldi", "Vivaldi"),
 ];
+
+/// A login source this build offers: a browser of [`LOGIN_BROWSERS`], or
+/// the imported cookies file.
+pub fn is_login_source(id: &str) -> bool {
+    id == crate::cookies::FILE_LOGIN || LOGIN_BROWSERS.iter().any(|(b, _)| *b == id)
+}
 
 /// Whether a yt-dlp run uses the browser login.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -149,18 +161,15 @@ impl Resolver {
         self.yt_dlp = yt_dlp;
     }
 
-    /// Sets the browser to take the YouTube login from (`None`: no login).
-    /// Cached stream URLs are dropped, since the login changes what YouTube
-    /// hands out (Premium formats, age-restricted songs).
+    /// Sets where the YouTube login comes from (`None`: no login). Cached
+    /// stream URLs are dropped every time, even for the same source (a newly
+    /// imported cookies file), since the login changes what YouTube hands
+    /// out (Premium formats, age-restricted songs).
     pub fn set_login_browser(&self, browser: Option<String>) {
-        let browser = browser.filter(|b| LOGIN_BROWSERS.iter().any(|(id, _)| id == b));
-        let mut login = self.login.lock().unwrap();
-        if *login != browser {
-            *login = browser;
-            let mut inner = self.inner.lock().unwrap();
-            inner.cache.clear();
-            inner.login_gen += 1;
-        }
+        *self.login.lock().unwrap() = browser.filter(|b| is_login_source(b));
+        let mut inner = self.inner.lock().unwrap();
+        inner.cache.clear();
+        inner.login_gen += 1;
     }
 
     pub fn login_browser(&self) -> Option<String> {
@@ -171,8 +180,12 @@ impl Resolver {
     /// (`:ythistory`), which yt-dlp refuses without a signed-in account.
     /// The error is explained in plain words.
     pub async fn check_login(&self) -> Result<(), String> {
-        if self.login_browser().is_none() {
+        let Some(source) = self.login_browser() else {
             return Err(strings::LOGIN_NOT_SET.into());
+        };
+        let file = source == crate::cookies::FILE_LOGIN;
+        if file && !crate::cookies::imported() {
+            return Err(strings::COOKIES_NOT_IMPORTED.into());
         }
         self.run_login(
             &[
@@ -188,7 +201,7 @@ impl Resolver {
         )
         .await
         .map(|_| ())
-        .map_err(|e| explain_login_error(&e))
+        .map_err(|e| explain_login_error(&e, file))
     }
 
     /// Drops a cached URL (e.g. after mpv failed to play it).
@@ -535,9 +548,29 @@ impl Resolver {
         let Some(browser) = browser else {
             return self.run_raw(args, timeout).await;
         };
-        let mut with = vec!["--cookies-from-browser", browser.as_str()];
+        // The imported file: a private copy per run (see `cookies`); none
+        // imported yet, so the run goes without a login.
+        let copy = if browser == crate::cookies::FILE_LOGIN {
+            match crate::cookies::RunCopy::new() {
+                Some(c) => Some(c),
+                None => return self.run_raw(args, timeout).await,
+            }
+        } else {
+            None
+        };
+        let copy_path = copy
+            .as_ref()
+            .map(|c| c.path().to_string_lossy().into_owned());
+        let mut with = match &copy_path {
+            Some(p) => vec!["--cookies", p.as_str()],
+            None => vec!["--cookies-from-browser", browser.as_str()],
+        };
         with.extend_from_slice(args);
-        match self.run_raw(&with, timeout).await {
+        let result = self.run_raw(&with, timeout).await;
+        if let Some(c) = copy {
+            c.finish();
+        }
+        match result {
             Err(e) if login == Login::Auto && is_login_error(&e) => {
                 tracing::warn!(browser, "YouTube login unusable, running without it: {e}");
                 self.run_raw(args, timeout).await
@@ -591,12 +624,21 @@ fn is_login_error(e: &str) -> bool {
 }
 
 /// A failed login check in plain words, with yt-dlp's own line after it.
-fn explain_login_error(e: &str) -> String {
+/// `file`: the login comes from the imported cookies file.
+fn explain_login_error(e: &str, file: bool) -> String {
     let lower = e.to_ascii_lowercase();
     let why = if is_login_error(e) {
-        strings::LOGIN_UNREADABLE
+        if file {
+            strings::COOKIES_UNREADABLE
+        } else {
+            strings::LOGIN_UNREADABLE
+        }
     } else if lower.contains("login") || lower.contains("sign in") {
-        strings::LOGIN_SIGNED_OUT
+        if file {
+            strings::COOKIES_EXPIRED
+        } else {
+            strings::LOGIN_SIGNED_OUT
+        }
     } else {
         return e.to_string();
     };
@@ -930,13 +972,13 @@ mod tests {
 
     #[test]
     fn login_check_errors_are_explained() {
-        let e = explain_login_error("ERROR: Could not copy Chrome cookie database.");
+        let e = explain_login_error("ERROR: Could not copy Chrome cookie database.", false);
         assert!(e.starts_with(strings::LOGIN_UNREADABLE));
-        let e = explain_login_error(
-            "ERROR: [youtube:history] Login details are needed to download this content.",
-        );
-        assert!(e.starts_with(strings::LOGIN_SIGNED_OUT));
-        assert_eq!(explain_login_error("timeout"), "timeout");
+        let signed_out =
+            "ERROR: [youtube:history] Login details are needed to download this content.";
+        assert!(explain_login_error(signed_out, false).starts_with(strings::LOGIN_SIGNED_OUT));
+        assert!(explain_login_error(signed_out, true).starts_with(strings::COOKIES_EXPIRED));
+        assert_eq!(explain_login_error("timeout", true), "timeout");
     }
 
     #[test]
@@ -966,6 +1008,9 @@ mod tests {
         assert_eq!(clone.login_browser().as_deref(), Some("firefox"));
         r.set_login_browser(Some("netscape".into()));
         assert_eq!(clone.login_browser(), None);
+        r.set_login_browser(Some(crate::cookies::FILE_LOGIN.into()));
+        assert_eq!(clone.login_browser().as_deref(), Some("file"));
+        assert_eq!(is_login_source("brave"), !cfg!(windows));
     }
 
     #[test]

@@ -99,12 +99,17 @@ Volume is local to each person.
 
 ### YouTube login (optional)
 
-In settings, under **YouTube nalog**, a member can pick the browser they are signed in to youtube.com with (Firefox, Chrome, Edge, Brave, Opera or Vivaldi). The client then runs yt-dlp with `--cookies-from-browser`, so:
+In settings, under **YouTube nalog**, a member can use their YouTube login, so:
 
 - Age-restricted songs play for that member, if the account is confirmed as 18+.
 - With a YouTube Premium account, songs that offer it play as 256 kbps AAC (format 141) instead of Opus.
 
-The login stays on that computer and only affects that member's own playback. **Proveri prijavu** checks that the login can be read. Use Firefox: recent Chrome and Edge on Windows encrypt their cookies so that yt-dlp usually cannot read them, even when closed. If the cookies cannot be read, songs are fetched without the login.
+There are two ways to give it:
+
+- **Firefox**: pick Firefox and sign in to youtube.com there. The client runs yt-dlp with `--cookies-from-browser firefox`.
+- **Brave / Chrome / Edge** (on Windows these lock and encrypt their cookies, so yt-dlp cannot read them directly): install the "Get cookies.txt LOCALLY" extension, open youtube.com while signed in, export the cookies, then click **Uvezi iz Preuzimanja** (or drop the file on the window). The client keeps only the YouTube cookies in `%APPDATA%\SyncTube\youtube-cookies.txt` and runs yt-dlp with `--cookies`, which also saves rotated cookies back. When the login expires, export and import again. On Linux the Chromium browsers can also be picked directly.
+
+The login stays on that computer and only affects that member's own playback. **Proveri prijavu** checks it by reading the watch history. If the login cannot be read, songs are fetched without it.
 
 A pasted link shows up in the queue immediately. The title comes from YouTube's oEmbed endpoint in about half a second, so the song lands in the shared queue quickly. The adding client then fetches the duration with yt-dlp in the background and reports it to the server with a `Duration` message.
 

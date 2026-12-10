@@ -89,6 +89,8 @@ pub struct App {
     /// Search finds playlists instead of songs.
     search_playlists: bool,
     settings_open: bool,
+    /// Outcome of the last cookies.txt import (ok, text).
+    cookies_msg: Option<(bool, String)>,
     /// The "remove every song?" question is showing.
     confirm_clear: bool,
     /// Last `View::video_closed` seen.
@@ -121,7 +123,19 @@ impl App {
         theme::install(&ctx);
         let thumbs = Thumbs::new(ctx.clone());
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
-        let config = Config::load();
+        crate::cookies::clean_up();
+        let mut config = Config::load();
+        // A login source this build does not offer (v0.9 offered Chromium
+        // browsers on Windows too): Chromium users import a file instead.
+        if !config.login_browser.is_empty() && !crate::ytdlp::is_login_source(&config.login_browser)
+        {
+            config.login_browser = if config.login_browser == "firefox" {
+                String::new()
+            } else {
+                crate::cookies::FILE_LOGIN.to_string()
+            };
+            config.save();
+        }
         let tools = Tools::discover();
         let video_host = crate::video_host::VideoHost::new(cc);
         let update = (!fake_audio).then(|| {
@@ -156,6 +170,7 @@ impl App {
             volume: config.volume,
             search_playlists: config.search_playlists,
             settings_open: false,
+            cookies_msg: None,
             confirm_clear: false,
             video_closed_seen: 0,
             video_host,
@@ -2165,8 +2180,17 @@ impl App {
 
     /// The browser whose YouTube login yt-dlp uses, and a check that it works.
     fn login_ui(&mut self, ui: &mut egui::Ui, check: &LoginCheck) {
+        use crate::cookies::{self, FILE_LOGIN};
         section_label(ui, s::LOGIN_TITLE);
         ui.add_space(6.0);
+        // A cookies.txt dropped on the window while the settings are open
+        // (any file: a wrong one gets told why it is refused).
+        let dropped = ui
+            .ctx()
+            .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(path) = dropped {
+            self.cookies_imported(cookies::import(&path));
+        }
         let current = self.config.login_browser.clone();
         let mut chosen = None;
         ui.horizontal_wrapped(|ui| {
@@ -2179,14 +2203,26 @@ impl App {
                     chosen = Some((*id).to_string());
                 }
             }
+            let file_pill = if cfg!(windows) {
+                s::COOKIES_PILL
+            } else {
+                s::COOKIES_FILE_PILL
+            };
+            if toggle_pill(ui, file_pill, current == FILE_LOGIN).clicked() {
+                chosen = Some(FILE_LOGIN.to_string());
+            }
         });
         if let Some(b) = chosen.filter(|b| *b != current) {
             self.config.login_browser = b.clone();
             self.config.save();
-            let browser = Some(b).filter(|b| !b.is_empty());
-            let on = browser.is_some();
-            self.send(Command::SetLoginBrowser(browser));
-            if on {
+            self.cookies_msg = None;
+            let source = Some(b).filter(|b| !b.is_empty());
+            // A file login is checked once there is a file to check.
+            let check_now = source
+                .as_deref()
+                .is_some_and(|b| b != FILE_LOGIN || cookies::imported());
+            self.send(Command::SetLoginBrowser(source));
+            if check_now {
                 self.send(Command::CheckLogin);
             }
         }
@@ -2202,15 +2238,62 @@ impl App {
         if self.config.login_browser.is_empty() {
             return;
         }
+        let file = self.config.login_browser == FILE_LOGIN;
         ui.add_space(4.0);
         ui.add(
             egui::Label::new(
-                RichText::new(s::LOGIN_HINT)
-                    .size(12.5)
-                    .color(theme::TEXT_DIM),
+                RichText::new(if !file {
+                    s::LOGIN_HINT.to_string()
+                } else if cfg!(windows) {
+                    format!("{}\n{}", s::COOKIES_WHY, s::COOKIES_STEPS)
+                } else {
+                    s::COOKIES_STEPS.to_string()
+                })
+                .size(12.5)
+                .color(theme::TEXT_DIM),
             )
             .wrap(),
         );
+        if file {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let import = egui::Button::new(RichText::new(s::COOKIES_IMPORT).size(12.5))
+                    .corner_radius(CornerRadius::same(13))
+                    .min_size(vec2(0.0, 26.0));
+                if ui.add(import).clicked() {
+                    let result = match cookies::downloads_dir() {
+                        Some(dir) => cookies::import_newest(&dir),
+                        None => Err(s::COOKIES_NOT_FOUND.to_string()),
+                    };
+                    self.cookies_imported(result);
+                }
+                if cookies::imported() {
+                    let remove = egui::Button::new(RichText::new(s::COOKIES_REMOVE).size(12.5))
+                        .corner_radius(CornerRadius::same(13))
+                        .min_size(vec2(0.0, 26.0));
+                    if ui.add(remove).clicked() {
+                        cookies::forget();
+                        self.cookies_msg = None;
+                        self.send(Command::SetLoginBrowser(Some(FILE_LOGIN.into())));
+                    }
+                }
+            });
+            match &self.cookies_msg {
+                Some((true, text)) => {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(text).size(12.5).color(theme::GOOD));
+                }
+                Some((false, text)) => {
+                    ui.add_space(4.0);
+                    let text = text.clone();
+                    error_box(ui, &text);
+                }
+                None => {}
+            }
+            if !cookies::imported() {
+                return;
+            }
+        }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let busy = *check == LoginCheck::Checking;
@@ -2241,6 +2324,25 @@ impl App {
         if let LoginCheck::Failed(e) = check {
             ui.add_space(4.0);
             error_box(ui, e);
+        }
+    }
+
+    /// After a cookies.txt import: switches the login to the file and
+    /// checks it, or shows why the file was refused.
+    fn cookies_imported(&mut self, result: Result<usize, String>) {
+        use crate::cookies::FILE_LOGIN;
+        match result {
+            Ok(_) => {
+                self.cookies_msg = Some((true, s::COOKIES_IMPORTED.into()));
+                if self.config.login_browser != FILE_LOGIN {
+                    self.config.login_browser = FILE_LOGIN.into();
+                    self.config.save();
+                }
+                // Also drops stream URLs fetched with the old cookies.
+                self.send(Command::SetLoginBrowser(Some(FILE_LOGIN.into())));
+                self.send(Command::CheckLogin);
+            }
+            Err(e) => self.cookies_msg = Some((false, e)),
         }
     }
 
