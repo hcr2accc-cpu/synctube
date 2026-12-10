@@ -139,6 +139,17 @@ pub enum Command {
     Shutdown,
 }
 
+/// The JavaScript runtime a YouTube login needs (see [`crate::jsruntime`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum JsState {
+    /// Found, or not needed yet.
+    #[default]
+    Idle,
+    /// Deno is being downloaded.
+    Installing,
+    Failed(String),
+}
+
 /// The YouTube login check.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum LoginCheck {
@@ -275,6 +286,8 @@ pub struct View {
     pub clear_left: Option<usize>,
     /// Result of the last YouTube login check.
     pub login: LoginCheck,
+    /// The JavaScript runtime for the login.
+    pub js: JsState,
 }
 
 impl View {
@@ -452,6 +465,8 @@ enum TaskResult {
         seq: u64,
         result: Result<(), String>,
     },
+    /// Deno was downloaded (or not).
+    Js(Result<crate::jsruntime::JsRuntime, String>),
 }
 
 const PING_BURST: u8 = 8;
@@ -551,6 +566,8 @@ struct Engine {
     search_seq: u64,
     /// Number of the latest YouTube login check.
     login_seq: u64,
+    /// A login check waits for Deno to be downloaded.
+    check_after_js: bool,
     /// Not retried (until the app restarts), so a bad stream is scanned once.
     measure_failed: HashSet<String>,
     /// Scanned again once with a fresh URL (a failed scan often means the
@@ -698,6 +715,7 @@ impl Engine {
             measuring: HashSet::new(),
             search_seq: 0,
             login_seq: 0,
+            check_after_js: false,
             measure_failed: HashSet::new(),
             measure_retried: HashSet::new(),
             measuring_ahead: None,
@@ -725,6 +743,7 @@ impl Engine {
 
     async fn run(mut self, mut cmd_rx: mpsc::UnboundedReceiver<Command>) {
         self.start_ytdlp_maintenance();
+        self.ensure_js();
         self.library = Library::load(self.cfg.library_dir.as_deref());
         if self.library.has_history() && self.library.recs_stale(library::unix_now()) {
             self.start_recs();
@@ -1005,17 +1024,18 @@ impl Engine {
                 self.resolver.set_login_browser(browser);
                 self.view.login = LoginCheck::Unknown;
                 self.measure_failed.clear();
+                self.ensure_js();
             }
             Command::CheckLogin => {
-                let r = self.resolver.clone();
-                let tx = self.task_tx.clone();
-                self.view.login = LoginCheck::Checking;
-                self.login_seq += 1;
-                let seq = self.login_seq;
-                tokio::spawn(async move {
-                    let result = r.check_login().await;
-                    let _ = tx.send(TaskResult::Login { seq, result });
-                });
+                self.ensure_js();
+                if self.view.js == JsState::Installing {
+                    // Checked once Deno is there.
+                    self.view.login = LoginCheck::Checking;
+                    self.login_seq += 1;
+                    self.check_after_js = true;
+                } else {
+                    self.check_login();
+                }
             }
             Command::SetTools(tools) => {
                 let had_ytdlp = self.cfg.tools.yt_dlp.is_some();
@@ -1287,6 +1307,41 @@ impl Engine {
 
     // ----- background tasks -------------------------------------------------------
 
+    fn check_login(&mut self) {
+        let r = self.resolver.clone();
+        let tx = self.task_tx.clone();
+        self.view.login = LoginCheck::Checking;
+        self.login_seq += 1;
+        let seq = self.login_seq;
+        tokio::spawn(async move {
+            let result = r.check_login().await;
+            let _ = tx.send(TaskResult::Login { seq, result });
+        });
+    }
+
+    /// With a login set, makes sure yt-dlp has a JavaScript runtime: one
+    /// already installed, or Deno downloaded in the background.
+    fn ensure_js(&mut self) {
+        if self.cfg.fake_audio
+            || self.resolver.login_browser().is_none()
+            || self.resolver.js_runtime().is_some()
+            || self.view.js == JsState::Installing
+        {
+            return;
+        }
+        if let Some(rt) = crate::jsruntime::find() {
+            tracing::info!(kind = rt.kind, path = %rt.path.display(), "JavaScript runtime");
+            self.resolver.set_js_runtime(Some(rt));
+            self.view.js = JsState::Idle;
+            return;
+        }
+        self.view.js = JsState::Installing;
+        let tx = self.task_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = tx.send(TaskResult::Js(crate::jsruntime::install_deno()));
+        });
+    }
+
     fn start_ytdlp_maintenance(&mut self) {
         if self.cfg.tools.yt_dlp.is_none() {
             return;
@@ -1313,6 +1368,25 @@ impl Engine {
                 self.view.ytdlp_version = v;
                 self.view.ytdlp_updating = false;
             }
+            TaskResult::Js(result) => match result {
+                Ok(rt) => {
+                    self.view.js = JsState::Idle;
+                    self.resolver.set_js_runtime(Some(rt));
+                    // Drops URLs resolved without it.
+                    self.resolver
+                        .set_login_browser(self.resolver.login_browser());
+                    if std::mem::take(&mut self.check_after_js) {
+                        self.check_login();
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("Deno download failed: {e}");
+                    self.view.js = JsState::Failed(e.clone());
+                    if std::mem::take(&mut self.check_after_js) {
+                        self.view.login = LoginCheck::Failed(strings::JS_MISSING.into());
+                    }
+                }
+            },
             TaskResult::Login { seq, result } => {
                 // Only the latest check counts (an earlier one may have
                 // checked a login that was replaced since).

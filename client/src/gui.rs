@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::deps::{self, DepPhase};
 use crate::engine::{
-    self, Command, ConnState, EngineConfig, EngineHandle, LoginCheck, PendingAdd, Phase, SaveItem,
-    View,
+    self, Command, ConnState, EngineConfig, EngineHandle, JsState, LoginCheck, PendingAdd, Phase,
+    SaveItem, View,
 };
 use crate::icons::{self, Icon};
 use crate::paths::Tools;
@@ -2165,7 +2165,7 @@ impl App {
                         ui.add_space(18.0);
                         ui.separator();
                         ui.add_space(12.0);
-                        self.login_ui(ui, &view.login);
+                        self.login_ui(ui, &view.login, &view.js);
                         ui.add_space(18.0);
                         ui.separator();
                         ui.add_space(12.0);
@@ -2179,7 +2179,7 @@ impl App {
     }
 
     /// The browser whose YouTube login yt-dlp uses, and a check that it works.
-    fn login_ui(&mut self, ui: &mut egui::Ui, check: &LoginCheck) {
+    fn login_ui(&mut self, ui: &mut egui::Ui, check: &LoginCheck, js: &JsState) {
         use crate::cookies::{self, FILE_LOGIN};
         section_label(ui, s::LOGIN_TITLE);
         ui.add_space(6.0);
@@ -2324,6 +2324,24 @@ impl App {
         if let LoginCheck::Failed(e) = check {
             ui.add_space(4.0);
             error_box(ui, e);
+        }
+        match js {
+            JsState::Idle => {}
+            JsState::Installing => {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(s::JS_INSTALLING)
+                            .size(12.5)
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+            }
+            JsState::Failed(e) => {
+                ui.add_space(4.0);
+                error_box(ui, &format!("{}\n\n{e}", s::JS_FAILED));
+            }
         }
     }
 

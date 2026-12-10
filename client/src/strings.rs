@@ -270,6 +270,10 @@ pub const COOKIES_SIGNED_OUT: &str =
 pub const COOKIES_UNREADABLE: &str = "Ne mogu da pročitam uvezeni fajl. Izvezi ga ponovo i uvezi.";
 pub const COOKIES_EXPIRED: &str = "Uvezena prijava je istekla ili nije važeća. Izvezi cookies.txt ponovo sa youtube.com i uvezi ga.";
 pub const LOGIN_CHECK: &str = "Proveri prijavu";
+pub const JS_INSTALLING: &str =
+    "Preuzimam Deno (oko 40 MB), JavaScript program koji YouTube traži uz prijavu…";
+pub const JS_FAILED: &str = "Deno (JavaScript program koji YouTube traži uz prijavu) nije preuzet. Dok ga nema, pesme idu bez prijave.";
+pub const JS_MISSING: &str = "Nedostaje Deno, JavaScript program koji YouTube traži uz prijavu. Proveri internet pa probaj ponovo.";
 pub const LOGIN_CHECKING: &str = "Proveravam…";
 pub const LOGIN_OK: &str = "Prijava radi.";
 pub const LOGIN_FAILED: &str = "Prijava ne radi:";

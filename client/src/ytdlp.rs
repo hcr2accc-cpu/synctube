@@ -140,6 +140,8 @@ pub struct Resolver {
     /// Browser whose YouTube login yt-dlp uses (age-restricted songs,
     /// Premium audio). Shared by every clone.
     login: Arc<Mutex<Option<String>>>,
+    /// JavaScript runtime for runs with a login (see [`crate::jsruntime`]).
+    js: Arc<Mutex<Option<crate::jsruntime::JsRuntime>>>,
 }
 
 impl Resolver {
@@ -150,6 +152,7 @@ impl Resolver {
             inner: Arc::default(),
             background: Arc::new(tokio::sync::Semaphore::new(BACKGROUND_RESOLVES)),
             login: Arc::default(),
+            js: Arc::default(),
         }
     }
 
@@ -176,6 +179,14 @@ impl Resolver {
         self.login.lock().unwrap().clone()
     }
 
+    pub fn set_js_runtime(&self, js: Option<crate::jsruntime::JsRuntime>) {
+        *self.js.lock().unwrap() = js;
+    }
+
+    pub fn js_runtime(&self) -> Option<crate::jsruntime::JsRuntime> {
+        self.js.lock().unwrap().clone()
+    }
+
     /// Checks that the browser login works: reads the user's watch history
     /// (`:ythistory`), which yt-dlp refuses without a signed-in account.
     /// The error is explained in plain words.
@@ -186,6 +197,9 @@ impl Resolver {
         let file = source == crate::cookies::FILE_LOGIN;
         if file && !crate::cookies::imported() {
             return Err(strings::COOKIES_NOT_IMPORTED.into());
+        }
+        if self.js_runtime().is_none() && !self.fake {
+            return Err(strings::JS_MISSING.into());
         }
         self.run_login(
             &[
@@ -565,13 +579,18 @@ impl Resolver {
             Some(p) => vec!["--cookies", p.as_str()],
             None => vec!["--cookies-from-browser", browser.as_str()],
         };
+        // Signed in, YouTube's streams need its JavaScript challenges solved.
+        let js = self.js_runtime().map(|rt| rt.arg());
+        if let Some(js) = &js {
+            with.extend(["--js-runtimes", js.as_str()]);
+        }
         with.extend_from_slice(args);
         let result = self.run_raw(&with, timeout).await;
         if let Some(c) = copy {
             c.finish();
         }
         match result {
-            Err(e) if login == Login::Auto && is_login_error(&e) => {
+            Err(e) if login == Login::Auto && (is_login_error(&e) || is_no_streams(&e)) => {
                 tracing::warn!(browser, "YouTube login unusable, running without it: {e}");
                 self.run_raw(args, timeout).await
             }
@@ -621,6 +640,12 @@ fn is_login_error(e: &str) -> bool {
         && ["cookie", "decrypt", "dpapi", "keyring"]
             .iter()
             .any(|w| e.contains(w))
+}
+
+/// YouTube offered no audio or video at all (signed in without a working
+/// JavaScript runtime it offers only thumbnails).
+fn is_no_streams(e: &str) -> bool {
+    e.contains("Requested format is not available") || e.contains("Only images are available")
 }
 
 /// A failed login check in plain words, with yt-dlp's own line after it.
@@ -968,6 +993,14 @@ mod tests {
             "ERROR: [youtube] 009TYjeOgJg: Sign in to confirm your age. Use --cookies-from-browser or --cookies for the authentication."
         ));
         assert!(!is_login_error("ERROR: [youtube] abc: Video unavailable"));
+    }
+
+    #[test]
+    fn no_streams_error_is_recognised() {
+        assert!(is_no_streams(
+            "ERROR: [youtube] 009TYjeOgJg: Requested format is not available. Use --list-formats"
+        ));
+        assert!(!is_no_streams("ERROR: [youtube] abc: Video unavailable"));
     }
 
     #[test]

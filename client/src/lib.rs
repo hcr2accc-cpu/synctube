@@ -9,6 +9,7 @@ pub mod engine;
 pub mod eq;
 pub mod gui;
 pub mod icons;
+pub mod jsruntime;
 pub mod library;
 pub mod logging;
 pub mod loudness;

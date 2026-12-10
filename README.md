@@ -109,6 +109,8 @@ There are two ways to give it:
 - **Firefox**: pick Firefox and sign in to youtube.com there. The client runs yt-dlp with `--cookies-from-browser firefox`.
 - **Brave / Chrome / Edge** (on Windows these lock and encrypt their cookies, so yt-dlp cannot read them directly): install the "Get cookies.txt LOCALLY" extension, open youtube.com while signed in, export the cookies, then click **Uvezi iz Preuzimanja** (or drop the file on the window). The client keeps only the YouTube cookies in `%APPDATA%\SyncTube\youtube-cookies.txt` and runs yt-dlp with `--cookies`, which also saves rotated cookies back. When the login expires, export and import again. On Linux the Chromium browsers can also be picked directly.
 
+Signed in, YouTube only serves streams after its JavaScript challenges are solved, so yt-dlp then needs a JavaScript runtime. The client uses Deno or Node.js if one is installed, and otherwise downloads Deno (about 40 MB) into `%APPDATA%\SyncTube\bin\` the first time a login is set. Until it is there, songs play without the login.
+
 The login stays on that computer and only affects that member's own playback. **Proveri prijavu** checks it by reading the watch history. If the login cannot be read, songs are fetched without it.
 
 A pasted link shows up in the queue immediately. The title comes from YouTube's oEmbed endpoint in about half a second, so the song lands in the shared queue quickly. The adding client then fetches the duration with yt-dlp in the background and reports it to the server with a `Duration` message.
