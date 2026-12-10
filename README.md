@@ -97,6 +97,15 @@ Everyone enters the same **room** name, an optional password, and a nickname (th
 
 Volume is local to each person.
 
+### YouTube login (optional)
+
+In settings, under **YouTube nalog**, a member can pick the browser they are signed in to youtube.com with (Firefox, Chrome, Edge, Brave, Opera or Vivaldi). The client then runs yt-dlp with `--cookies-from-browser`, so:
+
+- Age-restricted songs play for that member, if the account is confirmed as 18+.
+- With a YouTube Premium account, songs that offer it play as 256 kbps AAC (format 141) instead of Opus.
+
+The login stays on that computer and only affects that member's own playback. **Proveri prijavu** checks that the login can be read. Use Firefox: recent Chrome and Edge on Windows encrypt their cookies so that yt-dlp usually cannot read them, even when closed. If the cookies cannot be read, songs are fetched without the login.
+
 A pasted link shows up in the queue immediately. The title comes from YouTube's oEmbed endpoint in about half a second, so the song lands in the shared queue quickly. The adding client then fetches the duration with yt-dlp in the background and reports it to the server with a `Duration` message.
 
 The UI uses the Inter font (SIL Open Font License, see `client/assets/fonts/OFL.txt`). For titles in other scripts (Cyrillic, Korean, Chinese or Japanese), it falls back to the Windows system fonts. Thumbnails are loaded from `i.ytimg.com`.
@@ -117,7 +126,7 @@ cargo fmt --all
 cargo run -p client --bin synctube-cli -- --server ws://127.0.0.1:8080/ws --room test --name ana --fake-audio
 ```
 
-Type `add <url>`, `play`, `pause`, `next`, `seek 30`, `status` or `quit`. The CLI prints drift, playback speed and ping every 2 s.
+Type `add <url>`, `play`, `pause`, `next`, `seek 30`, `status`, `login` (checks `--cookies-from-browser BROWSER`) or `quit`. The CLI prints drift, playback speed and ping every 2 s.
 
 ## How sync works
 
@@ -135,4 +144,4 @@ Type `add <url>`, `play`, `pause`, `next`, `seek 30`, `status` or `quit`. The CL
 - **YouTube changes break playback from time to time.** When that happens, songs fail until yt-dlp publishes a fix. The client runs `yt-dlp -U` on every start, so restarting the app a day later usually fixes it.
 - **The first connection is slow on Render's free tier.** The free service sleeps after about 15 minutes without traffic, so the first connection afterwards can take about a minute. The client shows "Budim server…" and keeps retrying for up to 90 s.
 - Render's free tier restarts the server occasionally. Rooms live only in memory, so the queue is lost when that happens. Clients reconnect on their own.
-- The client is Windows-only. Age-restricted or region-locked videos can't be played.
+- Region-locked videos can't be played. Age-restricted ones play only for members with a YouTube login set (see above); everyone else skips them.

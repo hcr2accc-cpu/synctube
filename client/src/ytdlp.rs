@@ -32,7 +32,17 @@ pub const FAKE_DURATION_MS: u64 = 30_000;
 /// (up to 1080p, H.264 preferred for hardware decoding) for video mode.
 /// One run yields both, so video mode costs no extra resolve time; nothing
 /// is merged (mpv plays the two streams together).
-const FORMAT: &str = "bv*[height<=1080][vcodec^=avc1]+ba[ext=webm]/bv*[height<=1080]+ba[ext=webm]/bv*[height<=1080]+ba/ba[ext=webm]/ba";
+///
+/// Audio: YouTube Premium's 256 kbps AAC (format 141) when the login has
+/// Premium and the song offers it, otherwise Opus (webm).
+const FORMAT: &str = concat!(
+    "bv*[height<=1080][vcodec^=avc1]+141/",
+    "bv*[height<=1080][vcodec^=avc1]+ba[ext=webm]/",
+    "bv*[height<=1080]+141/",
+    "bv*[height<=1080]+ba[ext=webm]/",
+    "bv*[height<=1080]+ba/",
+    "141/ba[ext=webm]/ba"
+);
 
 /// A resolved audio stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,11 +88,36 @@ struct Inner {
     inflight: HashMap<String, Waiters>,
     /// Prefetches waiting for their turn.
     queued: HashSet<String>,
+    /// Bumped when the login changes: results of runs started before that
+    /// are not cached (they were fetched with the old login).
+    login_gen: u64,
 }
 
 /// yt-dlp runs at once for background work (prefetch, durations). Several
 /// parallel runs slow down the one a song is waiting for.
 const BACKGROUND_RESOLVES: usize = 1;
+
+/// Browsers yt-dlp can read the YouTube login from (`--cookies-from-browser`),
+/// as (yt-dlp name, display name).
+pub const LOGIN_BROWSERS: &[(&str, &str)] = &[
+    ("firefox", "Firefox"),
+    ("chrome", "Chrome"),
+    ("edge", "Edge"),
+    ("brave", "Brave"),
+    ("opera", "Opera"),
+    ("vivaldi", "Vivaldi"),
+];
+
+/// Whether a yt-dlp run uses the browser login.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Login {
+    /// Use it when set; if reading it fails, run again without it.
+    Auto,
+    /// Never (updates, version).
+    Off,
+    /// Only with it, and no fallback (the login check).
+    Required,
+}
 
 #[derive(Clone)]
 pub struct Resolver {
@@ -90,6 +125,9 @@ pub struct Resolver {
     fake: bool,
     inner: Arc<Mutex<Inner>>,
     background: Arc<tokio::sync::Semaphore>,
+    /// Browser whose YouTube login yt-dlp uses (age-restricted songs,
+    /// Premium audio). Shared by every clone.
+    login: Arc<Mutex<Option<String>>>,
 }
 
 impl Resolver {
@@ -99,6 +137,7 @@ impl Resolver {
             fake,
             inner: Arc::default(),
             background: Arc::new(tokio::sync::Semaphore::new(BACKGROUND_RESOLVES)),
+            login: Arc::default(),
         }
     }
 
@@ -108,6 +147,48 @@ impl Resolver {
 
     pub fn set_path(&mut self, yt_dlp: Option<PathBuf>) {
         self.yt_dlp = yt_dlp;
+    }
+
+    /// Sets the browser to take the YouTube login from (`None`: no login).
+    /// Cached stream URLs are dropped, since the login changes what YouTube
+    /// hands out (Premium formats, age-restricted songs).
+    pub fn set_login_browser(&self, browser: Option<String>) {
+        let browser = browser.filter(|b| LOGIN_BROWSERS.iter().any(|(id, _)| id == b));
+        let mut login = self.login.lock().unwrap();
+        if *login != browser {
+            *login = browser;
+            let mut inner = self.inner.lock().unwrap();
+            inner.cache.clear();
+            inner.login_gen += 1;
+        }
+    }
+
+    pub fn login_browser(&self) -> Option<String> {
+        self.login.lock().unwrap().clone()
+    }
+
+    /// Checks that the browser login works: reads the user's watch history
+    /// (`:ythistory`), which yt-dlp refuses without a signed-in account.
+    /// The error is explained in plain words.
+    pub async fn check_login(&self) -> Result<(), String> {
+        if self.login_browser().is_none() {
+            return Err(strings::LOGIN_NOT_SET.into());
+        }
+        self.run_login(
+            &[
+                "--flat-playlist",
+                "-J",
+                "--no-warnings",
+                "--playlist-end",
+                "1",
+                ":ythistory",
+            ],
+            SEARCH_TIMEOUT,
+            Login::Required,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| explain_login_error(&e))
     }
 
     /// Drops a cached URL (e.g. after mpv failed to play it).
@@ -204,6 +285,7 @@ impl Resolver {
 
     async fn resolve_and_notify(&self, id: String) {
         let started = Instant::now();
+        let gen = self.inner.lock().unwrap().login_gen;
         let mut result = self.resolve_stream_once(&id).await;
         if let Err(e) = &result {
             tracing::warn!(id, "stream resolve failed, retrying: {e}");
@@ -219,7 +301,7 @@ impl Resolver {
         }
         let waiters = {
             let mut inner = self.inner.lock().unwrap();
-            if let Ok(info) = &result {
+            if let (Ok(info), true) = (&result, inner.login_gen == gen) {
                 inner
                     .cache
                     .insert(id.clone(), (info.clone(), Instant::now()));
@@ -283,6 +365,7 @@ impl Resolver {
         if self.yt_dlp.is_none() && self.fake {
             return Ok(fake_metadata(&parsed));
         }
+        let gen = self.inner.lock().unwrap().login_gen;
         let json = match &parsed {
             YoutubeRef::Playlist(_) => {
                 self.run(
@@ -304,11 +387,10 @@ impl Resolver {
         let v: Value =
             serde_json::from_str(&json).map_err(|_| strings::RESOLVE_FAILED.to_string())?;
         if let (YoutubeRef::Video(id), Some(info)) = (&parsed, parse_stream_info(&v)) {
-            self.inner
-                .lock()
-                .unwrap()
-                .cache
-                .insert(id.clone(), (info, Instant::now()));
+            let mut inner = self.inner.lock().unwrap();
+            if inner.login_gen == gen {
+                inner.cache.insert(id.clone(), (info, Instant::now()));
+            }
         }
         let tracks = parse_metadata(&v);
         if tracks.is_empty() {
@@ -419,7 +501,7 @@ impl Resolver {
 
     /// `yt-dlp --version`.
     pub async fn version(&self) -> Option<String> {
-        self.run(&["--version"], Duration::from_secs(30))
+        self.run_login(&["--version"], Duration::from_secs(30), Login::Off)
             .await
             .ok()
             .map(|s| s.trim().to_string())
@@ -428,10 +510,43 @@ impl Resolver {
 
     /// `yt-dlp -U` (self-update). Returns the tool output.
     pub async fn self_update(&self) -> Result<String, String> {
-        self.run(&["-U"], Duration::from_secs(180)).await
+        self.run_login(&["-U"], Duration::from_secs(180), Login::Off)
+            .await
     }
 
+    /// Runs yt-dlp with the browser login when one is set. If the login
+    /// cannot be read (browser closed its cookie store, not signed in on
+    /// this browser...), the run is repeated without it, so songs that need
+    /// no login still play.
     async fn run(&self, args: &[&str], timeout: Duration) -> Result<String, String> {
+        self.run_login(args, timeout, Login::Auto).await
+    }
+
+    async fn run_login(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+        login: Login,
+    ) -> Result<String, String> {
+        let browser = match login {
+            Login::Off => None,
+            Login::Auto | Login::Required => self.login_browser(),
+        };
+        let Some(browser) = browser else {
+            return self.run_raw(args, timeout).await;
+        };
+        let mut with = vec!["--cookies-from-browser", browser.as_str()];
+        with.extend_from_slice(args);
+        match self.run_raw(&with, timeout).await {
+            Err(e) if login == Login::Auto && is_login_error(&e) => {
+                tracing::warn!(browser, "YouTube login unusable, running without it: {e}");
+                self.run_raw(args, timeout).await
+            }
+            r => r,
+        }
+    }
+
+    async fn run_raw(&self, args: &[&str], timeout: Duration) -> Result<String, String> {
         let path = self
             .yt_dlp
             .as_ref()
@@ -462,6 +577,30 @@ impl Resolver {
             })
         }
     }
+}
+
+/// A yt-dlp error about reading the browser's cookies, not about the video
+/// (YouTube's own errors, such as "use --cookies-from-browser", carry the
+/// extractor's `[youtube]` tag).
+fn is_login_error(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    !e.contains("[youtube")
+        && ["cookie", "decrypt", "dpapi", "keyring"]
+            .iter()
+            .any(|w| e.contains(w))
+}
+
+/// A failed login check in plain words, with yt-dlp's own line after it.
+fn explain_login_error(e: &str) -> String {
+    let lower = e.to_ascii_lowercase();
+    let why = if is_login_error(e) {
+        strings::LOGIN_UNREADABLE
+    } else if lower.contains("login") || lower.contains("sign in") {
+        strings::LOGIN_SIGNED_OUT
+    } else {
+        return e.to_string();
+    };
+    format!("{why}\n\n{e}")
 }
 
 /// Asks for the first two bytes. Only a clear refusal (4xx) counts as
@@ -773,6 +912,61 @@ fn fake_metadata(r: &YoutubeRef) -> Vec<TrackInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_errors_are_told_from_video_errors() {
+        assert!(is_login_error(
+            "ERROR: Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271 for more info"
+        ));
+        assert!(is_login_error("ERROR: Failed to decrypt with DPAPI."));
+        assert!(is_login_error(
+            r"ERROR: could not find firefox cookies database in C:\Users\x\AppData\Roaming\Mozilla\Firefox\Profiles"
+        ));
+        assert!(!is_login_error(
+            "ERROR: [youtube] 009TYjeOgJg: Sign in to confirm your age. Use --cookies-from-browser or --cookies for the authentication."
+        ));
+        assert!(!is_login_error("ERROR: [youtube] abc: Video unavailable"));
+    }
+
+    #[test]
+    fn login_check_errors_are_explained() {
+        let e = explain_login_error("ERROR: Could not copy Chrome cookie database.");
+        assert!(e.starts_with(strings::LOGIN_UNREADABLE));
+        let e = explain_login_error(
+            "ERROR: [youtube:history] Login details are needed to download this content.",
+        );
+        assert!(e.starts_with(strings::LOGIN_SIGNED_OUT));
+        assert_eq!(explain_login_error("timeout"), "timeout");
+    }
+
+    #[test]
+    fn login_change_drops_cached_urls() {
+        let r = Resolver::new(None, true);
+        let info = StreamInfo {
+            url: "https://x".into(),
+            duration_ms: None,
+            video_url: None,
+        };
+        r.inner
+            .lock()
+            .unwrap()
+            .cache
+            .insert("a".into(), (info, Instant::now()));
+        r.set_login_browser(Some("firefox".into()));
+        let inner = r.inner.lock().unwrap();
+        assert!(inner.cache.is_empty());
+        assert_eq!(inner.login_gen, 1);
+    }
+
+    #[test]
+    fn login_browser_is_checked_and_shared() {
+        let r = Resolver::new(None, true);
+        let clone = r.clone();
+        r.set_login_browser(Some("firefox".into()));
+        assert_eq!(clone.login_browser().as_deref(), Some("firefox"));
+        r.set_login_browser(Some("netscape".into()));
+        assert_eq!(clone.login_browser(), None);
+    }
 
     #[test]
     fn parses_single_video_json() {

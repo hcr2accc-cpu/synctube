@@ -50,6 +50,9 @@ pub struct EngineConfig {
     /// How late this device's sound comes out (Bluetooth headphones,
     /// speakers); the player runs that much ahead to make up for it.
     pub audio_offset_ms: i64,
+    /// Browser whose YouTube login yt-dlp uses (age-restricted songs,
+    /// Premium audio). `None`: no login.
+    pub login_browser: Option<String>,
     /// Where the user's playlists and history are kept. `None`: nowhere
     /// (and nothing is remembered).
     pub library_dir: Option<std::path::PathBuf>,
@@ -111,6 +114,10 @@ pub enum Command {
     SetVideo(bool),
     SetLowLatency(bool),
     SetAudioOffset(i64),
+    /// Browser to take the YouTube login from (`None`: no login).
+    SetLoginBrowser(Option<String>),
+    /// Checks that the YouTube login works; the answer is in [`View::login`].
+    CheckLogin,
     SetTools(Tools),
     /// Saves songs to one of the user's playlists.
     Save {
@@ -130,6 +137,16 @@ pub enum Command {
     RefreshRecs,
     ClearHistory,
     Shutdown,
+}
+
+/// The YouTube login check.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum LoginCheck {
+    #[default]
+    Unknown,
+    Checking,
+    Ok,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -256,6 +273,8 @@ pub struct View {
     pub shuffle_left: Option<usize>,
     /// Songs still to be removed while the queue is being cleared.
     pub clear_left: Option<usize>,
+    /// Result of the last YouTube login check.
+    pub login: LoginCheck,
 }
 
 impl View {
@@ -426,6 +445,11 @@ enum TaskResult {
     },
     Prepared {
         youtube_id: String,
+        result: Result<(), String>,
+    },
+    /// The YouTube login check, for this browser.
+    Login {
+        browser: Option<String>,
         result: Result<(), String>,
     },
 }
@@ -634,8 +658,10 @@ impl Engine {
         let view = shared.lock().unwrap().clone();
         let mut clock = ClockSync::default();
         clock.set_low_latency(cfg.low_latency);
+        let resolver = Resolver::new(cfg.tools.yt_dlp.clone(), cfg.fake_audio);
+        resolver.set_login_browser(cfg.login_browser.clone());
         Self {
-            resolver: Resolver::new(cfg.tools.yt_dlp.clone(), cfg.fake_audio),
+            resolver,
             cfg,
             view,
             shared,
@@ -971,6 +997,22 @@ impl Engine {
                     self.schedule_drift();
                 }
             }
+            Command::SetLoginBrowser(browser) => {
+                self.cfg.login_browser = browser.clone();
+                self.resolver.set_login_browser(browser);
+                self.view.login = LoginCheck::Unknown;
+                self.measure_failed.clear();
+            }
+            Command::CheckLogin => {
+                let r = self.resolver.clone();
+                let tx = self.task_tx.clone();
+                self.view.login = LoginCheck::Checking;
+                tokio::spawn(async move {
+                    let browser = r.login_browser();
+                    let result = r.check_login().await;
+                    let _ = tx.send(TaskResult::Login { browser, result });
+                });
+            }
             Command::SetTools(tools) => {
                 let had_ytdlp = self.cfg.tools.yt_dlp.is_some();
                 self.resolver.set_path(tools.yt_dlp.clone());
@@ -1266,6 +1308,18 @@ impl Engine {
             TaskResult::YtdlpVersion(v) => {
                 self.view.ytdlp_version = v;
                 self.view.ytdlp_updating = false;
+            }
+            TaskResult::Login { browser, result } => {
+                // A check for a browser that is no longer chosen is stale.
+                if browser == self.resolver.login_browser() {
+                    self.view.login = match result {
+                        Ok(()) => LoginCheck::Ok,
+                        Err(e) => {
+                            tracing::warn!("YouTube login check failed: {e}");
+                            LoginCheck::Failed(e)
+                        }
+                    };
+                }
             }
             TaskResult::Meta { job, result, quick } => {
                 if let Some(i) = self.adds.iter().position(|j| j.id == job) {

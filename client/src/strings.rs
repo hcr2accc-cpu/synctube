@@ -250,6 +250,18 @@ pub const LOW_LATENCY_TITLE: &str = "Niska latencija";
 pub const LOW_LATENCY_EXPLAIN: &str = "Sat se meri 4 puta u sekundi, a odstupanje se proverava 5 puta u sekundi i ispravlja već od 3 ms (umesto od 50 ms). Troši malo više interneta i procesora, a tempo pesme se ponekad čujno ubrza ili uspori na trenutak.";
 pub const AUDIO_OFFSET_TITLE: &str = "Kašnjenje zvuka";
 pub const AUDIO_OFFSET_EXPLAIN: &str = "Ako tvoj zvuk kasni za ostalima (npr. Bluetooth slušalice), pomeri udesno dok se ne poklopi. Važi samo za ovaj uređaj.";
+pub const LOGIN_TITLE: &str = "YouTube nalog";
+pub const LOGIN_EXPLAIN: &str = "Koristi YouTube prijavu iz izabranog browsera. Sa njom se puštaju pesme ograničene na 18+ (ako je nalogu potvrđeno da je punoletan), a sa YouTube Premium nalogom zvuk je u boljem kvalitetu (256 kbps) kad ga pesma ima. Važi samo za tebe; ostali u sobi slušaju sa svojim nalogom ili bez njega.";
+pub const LOGIN_HINT: &str = "Prijavi se na youtube.com u tom browseru. Najbolje je Firefox: novije verzije Chrome-a i Edge-a na Windows-u zaključavaju prijavu, pa se iz njih obično ne može pročitati ni kad su zatvoreni.";
+pub const LOGIN_CHECK: &str = "Proveri prijavu";
+pub const LOGIN_CHECKING: &str = "Proveravam…";
+pub const LOGIN_OK: &str = "Prijava radi.";
+pub const LOGIN_FAILED: &str = "Prijava ne radi:";
+pub const LOGIN_NOT_SET: &str = "Nije izabran browser.";
+pub const LOGIN_UNREADABLE: &str = "Ne mogu da pročitam prijavu iz ovog browsera. Zatvori ga pa probaj ponovo, ili izaberi Firefox.";
+pub const LOGIN_SIGNED_OUT: &str =
+    "U ovom browseru nisi prijavljen na YouTube. Prijavi se na youtube.com pa probaj ponovo.";
+
 pub const ON: &str = "Uključeno";
 pub const OFF: &str = "Isključeno";
 

@@ -14,7 +14,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::deps::{self, DepPhase};
 use crate::engine::{
-    self, Command, ConnState, EngineConfig, EngineHandle, PendingAdd, Phase, SaveItem, View,
+    self, Command, ConnState, EngineConfig, EngineHandle, LoginCheck, PendingAdd, Phase, SaveItem,
+    View,
 };
 use crate::icons::{self, Icon};
 use crate::paths::Tools;
@@ -145,6 +146,7 @@ impl App {
                 video_wid: video_host.as_ref().map(|h| h.wid()),
                 low_latency: config.low_latency,
                 audio_offset_ms: config.audio_offset_ms.clamp(-500, 500),
+                login_browser: Some(config.login_browser.clone()).filter(|b| !b.is_empty()),
                 library_dir: Some(crate::paths::app_dir()),
             },
             notify.clone(),
@@ -2084,7 +2086,7 @@ const EQ_FREQ_LABELS: [&str; crate::eq::BANDS] = [
 
 impl App {
     /// The settings window (equalizer and video mode), over the room screen.
-    fn settings_ui(&mut self, ctx: &egui::Context) {
+    fn settings_ui(&mut self, ctx: &egui::Context, view: &View) {
         let screen = ctx.content_rect();
         let w = (screen.width() - 32.0).clamp(260.0, 620.0);
         let margin = if w < 400.0 { 14 } else { 22 };
@@ -2148,12 +2150,97 @@ impl App {
                         ui.add_space(18.0);
                         ui.separator();
                         ui.add_space(12.0);
+                        self.login_ui(ui, &view.login);
+                        ui.add_space(18.0);
+                        ui.separator();
+                        ui.add_space(12.0);
                         self.latency_ui(ui);
                     });
             });
         if close || resp.should_close() {
             self.settings_open = false;
             self.config.save();
+        }
+    }
+
+    /// The browser whose YouTube login yt-dlp uses, and a check that it works.
+    fn login_ui(&mut self, ui: &mut egui::Ui, check: &LoginCheck) {
+        section_label(ui, s::LOGIN_TITLE);
+        ui.add_space(6.0);
+        let current = self.config.login_browser.clone();
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            if toggle_pill(ui, s::OFF, current.is_empty()).clicked() {
+                chosen = Some(String::new());
+            }
+            for (id, name) in crate::ytdlp::LOGIN_BROWSERS {
+                if toggle_pill(ui, name, current == *id).clicked() {
+                    chosen = Some((*id).to_string());
+                }
+            }
+        });
+        if let Some(b) = chosen.filter(|b| *b != current) {
+            self.config.login_browser = b.clone();
+            self.config.save();
+            let browser = Some(b).filter(|b| !b.is_empty());
+            let on = browser.is_some();
+            self.send(Command::SetLoginBrowser(browser));
+            if on {
+                self.send(Command::CheckLogin);
+            }
+        }
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(s::LOGIN_EXPLAIN)
+                    .size(12.5)
+                    .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
+        if self.config.login_browser.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(s::LOGIN_HINT)
+                    .size(12.5)
+                    .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let busy = *check == LoginCheck::Checking;
+            let button = egui::Button::new(RichText::new(s::LOGIN_CHECK).size(12.5))
+                .corner_radius(CornerRadius::same(13))
+                .min_size(vec2(0.0, 26.0));
+            if ui.add_enabled(!busy, button).clicked() {
+                self.send(Command::CheckLogin);
+            }
+            ui.add_space(6.0);
+            match check {
+                LoginCheck::Unknown => {}
+                LoginCheck::Checking => {
+                    ui.label(
+                        RichText::new(s::LOGIN_CHECKING)
+                            .size(12.5)
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                LoginCheck::Ok => {
+                    ui.label(RichText::new(s::LOGIN_OK).size(12.5).color(theme::GOOD));
+                }
+                LoginCheck::Failed(_) => {
+                    ui.label(RichText::new(s::LOGIN_FAILED).size(12.5).color(theme::BAD));
+                }
+            }
+        });
+        if let LoginCheck::Failed(e) = check {
+            ui.add_space(4.0);
+            error_box(ui, e);
         }
     }
 
@@ -3312,7 +3399,7 @@ impl eframe::App for App {
             Screen::Room => {
                 self.room_ui(ui, &view);
                 if self.settings_open && matches!(self.screen, Screen::Room) {
-                    self.settings_ui(&ctx);
+                    self.settings_ui(&ctx, &view);
                 }
                 if self.confirm_clear && matches!(self.screen, Screen::Room) {
                     self.confirm_clear_ui(&ctx, &view);

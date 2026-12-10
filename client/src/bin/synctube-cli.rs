@@ -8,6 +8,8 @@
 //!
 //! The user's playlists (kept in --data-dir): pl | pl-save <name> <queue n> |
 //! pl-yt <name> <playlist url> | pl-queue <name> | pl-del <name> | rec | forget
+//!
+//! YouTube login (with --cookies-from-browser): login (result in `status`)
 
 use std::io::BufRead;
 use std::sync::Arc;
@@ -29,6 +31,7 @@ struct Args {
     status_every: Option<f64>,
     low_latency: bool,
     audio_offset_ms: i64,
+    login_browser: Option<String>,
     data_dir: Option<std::path::PathBuf>,
 }
 
@@ -46,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
         status_every: Some(2.0),
         low_latency: false,
         audio_offset_ms: 0,
+        login_browser: None,
         data_dir: None,
     };
     let mut it = std::env::args().skip(1);
@@ -64,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
             "--audio-offset" => {
                 a.audio_offset_ms = val()?.parse().map_err(|_| "bad --audio-offset")?
             }
+            "--cookies-from-browser" => a.login_browser = Some(val()?),
             "--data-dir" => a.data_dir = Some(val()?.into()),
             "--volume" => a.volume = val()?.parse().map_err(|_| "bad --volume")?,
             "--status-every" => {
@@ -73,7 +78,7 @@ fn parse_args() -> Result<Args, String> {
             "-h" | "--help" => {
                 println!(
                     "synctube-cli --server URL --room ROOM --name NAME [--password P] \
-                     [--fake-audio] [--fake-rate R] [--no-update] [--normalize] [--low-latency] [--audio-offset MS] [--volume 0-100] [--data-dir DIR] [--status-every SECS]"
+                     [--fake-audio] [--fake-rate R] [--no-update] [--normalize] [--low-latency] [--audio-offset MS] [--cookies-from-browser BROWSER] [--volume 0-100] [--data-dir DIR] [--status-every SECS]"
                 );
                 std::process::exit(0);
             }
@@ -131,6 +136,7 @@ fn main() {
         video_wid: None,
         low_latency: args.low_latency,
         audio_offset_ms: args.audio_offset_ms,
+        login_browser: args.login_browser.clone(),
         library_dir: args.data_dir.clone(),
     };
     let handle = engine::start(cfg, Arc::new(|| {}));
@@ -223,6 +229,7 @@ fn main() {
                     Command::QueuePlaylist(p.id)
                 }
             }
+            ("login", []) => Command::CheckLogin,
             ("rec", []) => Command::RefreshRecs,
             ("forget", []) => Command::ClearHistory,
             ("pl", []) => {
@@ -241,6 +248,7 @@ fn main() {
             }
             ("status", []) => {
                 println!("{}", status_line(&v));
+                println!("login={:?}", v.login);
                 if let Some(r) = &v.room {
                     for (i, t) in r.queue.iter().enumerate() {
                         let mark = if r.playback.track_index == Some(i) {

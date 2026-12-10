@@ -34,6 +34,9 @@ pub struct Config {
     pub low_latency: bool,
     /// How late this device's sound comes out, in ms.
     pub audio_offset_ms: i64,
+    /// Browser whose YouTube login is used (yt-dlp name, e.g. `firefox`);
+    /// empty: no login.
+    pub login_browser: String,
 }
 
 /// How many recent rooms are remembered.
@@ -81,6 +84,7 @@ impl Default for Config {
             video: false,
             low_latency: false,
             audio_offset_ms: 0,
+            login_browser: String::new(),
         }
     }
 }
