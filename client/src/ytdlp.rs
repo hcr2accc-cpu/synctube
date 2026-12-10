@@ -366,7 +366,14 @@ impl Resolver {
             .await?;
         let v: Value =
             serde_json::from_str(&out).map_err(|_| strings::RESOLVE_FAILED.to_string())?;
-        parse_stream_info(&v).ok_or_else(|| strings::RESOLVE_FAILED.to_string())
+        let info = parse_stream_info(&v).ok_or_else(|| strings::RESOLVE_FAILED.to_string())?;
+        if self.login_browser().is_some() {
+            wait_until_served(&info.url).await;
+            if let Some(video) = &info.video_url {
+                wait_until_served(video).await;
+            }
+        }
+        Ok(info)
     }
 
     /// Fast title lookup for a single video through YouTube's oEmbed endpoint
@@ -668,6 +675,26 @@ fn explain_login_error(e: &str, file: bool) -> String {
         return e.to_string();
     };
     format!("{why}\n\n{e}")
+}
+
+/// Signed in (with a JavaScript runtime) yt-dlp uses YouTube's TV client,
+/// whose stream URLs are refused (403) for a second or two after they are
+/// handed out. Waits until the URL is served, for up to a few seconds;
+/// mpv given the URL at once would fail to load the song.
+async fn wait_until_served(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    for _ in 0..8 {
+        let u = url.to_string();
+        let works = tokio::task::spawn_blocking(move || url_works(&u))
+            .await
+            .unwrap_or(true);
+        if works {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(750)).await;
+    }
 }
 
 /// Asks for the first two bytes. Only a clear refusal (4xx) counts as
@@ -993,6 +1020,28 @@ mod tests {
             "ERROR: [youtube] 009TYjeOgJg: Sign in to confirm your age. Use --cookies-from-browser or --cookies for the authentication."
         ));
         assert!(!is_login_error("ERROR: [youtube] abc: Video unavailable"));
+    }
+
+    /// Needs the network, yt-dlp in the app's bin dir and Node.js.
+    #[tokio::test]
+    #[ignore]
+    async fn tv_stream_urls_are_served_after_waiting() {
+        let ytdlp = crate::paths::bin_dir().join(crate::paths::YTDLP_EXE);
+        let out = std::process::Command::new(ytdlp)
+            .args(["--js-runtimes", "node", "-f", "251/ba", "-g"])
+            .arg(watch_url("oqM-ETr-MxA"))
+            .output()
+            .unwrap();
+        let url = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        assert!(url.contains("c=TVHTML5"), "{url}");
+        let started = Instant::now();
+        wait_until_served(&url).await;
+        let u = url.clone();
+        let works = tokio::task::spawn_blocking(move || url_works(&u))
+            .await
+            .unwrap();
+        eprintln!("served after {:?}", started.elapsed());
+        assert!(works);
     }
 
     #[test]

@@ -256,7 +256,7 @@ pub const LOGIN_HINT: &str = "Prijavi se na youtube.com u tom browseru. SyncTube
 pub const COOKIES_PILL: &str = "Brave / Chrome / Edge";
 pub const COOKIES_FILE_PILL: &str = "Iz fajla (cookies.txt)";
 pub const COOKIES_WHY: &str = "Iz Brave-a, Chrome-a i Edge-a prijava se na Windows-u ne može pročitati direktno, pa je uvoziš iz fajla:";
-pub const COOKIES_STEPS: &str = "1. U browser dodaj dodatak „Get cookies.txt LOCALLY“ (Chrome Web Store).\n2. Otvori youtube.com dok si prijavljen, klikni na dodatak pa na „Export“. Fajl se sačuva u Preuzimanja (Downloads).\n3. Klikni „Uvezi iz Preuzimanja“ ili prevuci fajl ovde.\nUvozi se samo YouTube prijava; posle uvoza obriši fajl iz Preuzimanja. Kad prijava istekne, ponovi korake 2 i 3.";
+pub const COOKIES_STEPS: &str = "1. U browser dodaj dodatak „Get cookies.txt LOCALLY“ (Chrome Web Store).\n2. U podešavanjima dodatka uključi „Allow in Private“ (dozvoli u privatnom prozoru).\n3. Otvori privatni prozor (Ctrl+Shift+N), u njemu se prijavi na youtube.com, klikni na dodatak pa na „Export“. Fajl se sačuva u Preuzimanja (Downloads).\n4. Zatvori privatni prozor, pa klikni „Uvezi iz Preuzimanja“ ili prevuci fajl ovde.\nPrivatni prozor je važan: YouTube menja prijavu u otvorenom browseru, pa izvezena prijava iz običnog prozora brzo prestane da važi. Uvozi se samo YouTube prijava; posle uvoza obriši fajl iz Preuzimanja. Kad prijava istekne, ponovi korake 3 i 4.";
 pub const COOKIES_IMPORT: &str = "Uvezi iz Preuzimanja";
 pub const COOKIES_REMOVE: &str = "Ukloni uvezenu prijavu";
 pub const COOKIES_IMPORTED: &str = "Prijava je uvezena.";
@@ -268,7 +268,7 @@ pub const COOKIES_NO_YOUTUBE: &str =
 pub const COOKIES_SIGNED_OUT: &str =
     "Fajl je izvezen bez prijave. Prijavi se na youtube.com pa ga izvezi ponovo.";
 pub const COOKIES_UNREADABLE: &str = "Ne mogu da pročitam uvezeni fajl. Izvezi ga ponovo i uvezi.";
-pub const COOKIES_EXPIRED: &str = "Uvezena prijava je istekla ili nije važeća. Izvezi cookies.txt ponovo sa youtube.com i uvezi ga.";
+pub const COOKIES_EXPIRED: &str = "Uvezena prijava je istekla ili nije važeća. Izvezi cookies.txt ponovo, u privatnom prozoru (koraci gore), pa ga uvezi.";
 pub const LOGIN_CHECK: &str = "Proveri prijavu";
 pub const JS_INSTALLING: &str =
     "Preuzimam Deno (oko 40 MB), JavaScript program koji YouTube traži uz prijavu…";
