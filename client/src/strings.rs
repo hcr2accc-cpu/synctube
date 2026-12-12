@@ -3,6 +3,9 @@
 pub const APP_TITLE: &str = "SyncTube";
 
 // Connect screen
+pub const TAGLINE_FIRST: &str = "Ista pesma.";
+pub const TAGLINE_SECOND: &str = "Isti trenutak.";
+pub const PASSWORD_HINT: &str = "Ako soba ima lozinku";
 pub const CONNECT_HEADING: &str = "Poveži se sa ekipom";
 pub const SERVER_URL: &str = "Adresa servera";
 pub const ROOM: &str = "Soba";
@@ -159,7 +162,7 @@ pub const LOADING_PLAYLIST: &str = "Učitavam plejlistu…";
 pub const LOADING_TRACK: &str = "Učitavam pesmu…";
 pub const QUEUE_EMPTY_TITLE: &str = "Red je prazan";
 pub const QUEUE_EMPTY_HINT: &str =
-    "Potraži pesmu ili nalepi YouTube link ispod (Ctrl+V radi bilo gde u prozoru).";
+    "Možeš da dodaš i celu YouTube plejlistu. Nalepi link pomoću Ctrl+V.";
 pub const NO_MATCHES: &str = "Nijedna pesma ne odgovara pretrazi.";
 pub const SYNC_TITLE: &str = "Sinhronizacija";
 pub const STATUS: &str = "Status";

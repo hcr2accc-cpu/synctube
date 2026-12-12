@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToIndex
@@ -86,6 +88,21 @@ class ScreenshotTest {
     @Test fun connect() {
         val e = engine()
         shot("connect") { ConnectScreen(e, UiState()) }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun compactConnect() {
+        val e = engine()
+        shot("compact_connect") { ConnectScreen(e, UiState()) }
+        compose.onNodeWithText(S.CONNECT).assertIsDisplayed()
+        compose.onNodeWithText(S.SOLO_BUTTON).assertIsDisplayed()
+    }
+
+    @Test fun emptyRoom() {
+        val e = engine()
+        val empty = state().copy(room = RoomState(name = "ekipa"), phase = Phase.Idle)
+        shot("empty_room") { RoomScreen(e, empty) }
     }
 
     @Test fun settings() {

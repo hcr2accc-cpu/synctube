@@ -4,6 +4,10 @@ package rs.synctube
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -109,9 +113,22 @@ private val RowShape = RoundedCornerShape(10.dp)
 
 @Composable
 internal fun RoomTabs(lib: LibraryUiState) {
-    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Chip(S.QUEUE, !lib.forYou) { lib.forYou = false }
-        Chip(S.TAB_FOR_YOU, lib.forYou) { lib.forYou = true }
+    val accent = LocalAccent.current
+    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        for ((library, label) in listOf(false to S.QUEUE, true to S.TAB_FOR_YOU)) {
+            val selected = lib.forYou == library
+            Text(
+                label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                color = if (selected) Pal.TEXT else Pal.TEXT_FAINT,
+                modifier = Modifier
+                    .selectable(selected, role = Role.Tab) { lib.forYou = library }
+                    .drawBehind {
+                        val y = size.height - 1.dp.toPx()
+                        if (selected) drawLine(accent, Offset(0f, y), Offset(size.width, y), 2.dp.toPx())
+                    }
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+            )
+        }
     }
 }
 

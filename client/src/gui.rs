@@ -29,7 +29,7 @@ mod library_ui;
 
 const TOAST_SECS: f32 = 5.0;
 const TOAST_FADE: f32 = 0.35;
-const ROW_H: f32 = 52.0;
+const ROW_H: f32 = 54.0;
 const ROW_GAP: f32 = 2.0;
 const SIDEBAR_W: f32 = 236.0;
 /// Keep showing a seek target until the player catches up (avoids the
@@ -83,6 +83,7 @@ pub struct App {
     volume: f64,
     muted_from: Option<f64>,
     thumbs: Thumbs,
+    vinyl: egui::TextureHandle,
     last_current: Option<Uuid>,
     scroll: Option<Scroll>,
     drag: Option<QueueDrag>,
@@ -135,6 +136,18 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         theme::install(&ctx);
         let thumbs = Thumbs::new(ctx.clone());
+        let artwork =
+            image::load_from_memory(include_bytes!("../../shared/res/drawable-nodpi/vinyl.jpg"))
+                .expect("bundled vinyl artwork")
+                .into_rgb8();
+        let vinyl = ctx.load_texture(
+            "vinyl",
+            egui::ColorImage::from_rgb(
+                [artwork.width() as usize, artwork.height() as usize],
+                artwork.as_raw(),
+            ),
+            egui::TextureOptions::LINEAR,
+        );
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         crate::cookies::clean_up();
         let mut config = Config::load();
@@ -213,6 +226,7 @@ impl App {
             search_added: HashSet::new(),
             muted_from: None,
             thumbs,
+            vinyl,
             last_current: None,
             scroll: None,
             seek_drag: None,
@@ -291,9 +305,9 @@ impl App {
         }
         let mut retry = false;
         background_panel().show(ui, |ui| {
-            footer(ui, view);
-            centered_card(ui, "deps_card", 460.0, |ui| {
-                brand_header(ui, s::DEPS_HEADING, s::DEPS_EXPLAIN);
+            welcome_layout(ui, self.vinyl.id(), view, |ui| {
+                ui.label(RichText::new(s::DEPS_HEADING).font(bold_font(24.0)));
+                ui.label(RichText::new(s::DEPS_EXPLAIN).color(theme::TEXT_DIM));
                 ui.add_space(14.0);
                 for item in &progress.items {
                     ui.horizontal(|ui| {
@@ -397,37 +411,37 @@ impl App {
         let mut cancel = false;
         let mut recent_action = None;
         background_panel().show(ui, |ui| {
-            // Top-right Settings button so users can set up YouTube Premium or EQ before connecting.
-            let top_right = Rect::from_min_size(
-                pos2(ui.max_rect().right() - 48.0, ui.max_rect().top() + 12.0),
-                vec2(36.0, 36.0),
-            );
-            ui.scope_builder(UiBuilder::new().max_rect(top_right), |ui| {
-                let r = icons::ghost(ui, Icon::Gear, 34.0, true).on_hover_text(s::SETTINGS);
-                if !self.config.login_browser.is_empty() {
-                    ui.painter().circle_filled(
-                        pos2(r.rect.right() - 6.0, r.rect.top() + 6.0),
-                        3.5,
-                        theme::GOOD,
-                    );
+            welcome_layout(ui, self.vinyl.id(), view, |ui| {
+                if ui.ctx().content_rect().height() < 610.0 {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().interact_size.y = 22.0;
                 }
-                if r.clicked() {
-                    self.settings_open = !self.settings_open;
-                }
-            });
-            footer(ui, view);
-            centered_card(ui, "connect_card", 420.0, |ui| {
-                brand_header(ui, s::APP_TITLE, s::CONNECT_HEADING);
-                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(s::CONNECT_HEADING).font(bold_font(26.0)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = icons::ghost(ui, Icon::Gear, 36.0, true).on_hover_text(s::SETTINGS);
+                        if !self.config.login_browser.is_empty() {
+                            ui.painter().circle_filled(
+                                r.rect.right_top() + vec2(-6.0, 6.0),
+                                3.5,
+                                theme::GOOD,
+                            );
+                        }
+                        if r.clicked() {
+                            self.settings_open = !self.settings_open;
+                        }
+                    });
+                });
+                ui.add_space(14.0);
                 self.update_ui(ui);
                 ui.add_enabled_ui(!self.connecting, |ui| {
                     let c = &mut self.config;
-                    for (label, value, password, hint) in [
-                        (s::ROOM, &mut c.room, false, s::ROOM_HINT),
-                        (s::NICKNAME, &mut c.name, false, s::NICK_HINT),
-                        (s::PASSWORD, &mut c.password, true, ""),
+                    for (label, value, icon, hint) in [
+                        (s::ROOM, &mut c.room, Icon::Room, s::ROOM_HINT),
+                        (s::NICKNAME, &mut c.name, Icon::Person, s::NICK_HINT),
+                        (s::PASSWORD, &mut c.password, Icon::Lock, s::PASSWORD_HINT),
                     ] {
-                        let r = field(ui, label, value, password, hint);
+                        let r = field(ui, label, value, icon, hint);
                         if enter_pressed(ui, &r) {
                             submit = true;
                         }
@@ -443,7 +457,7 @@ impl App {
                             ui,
                             s::SERVER_URL,
                             &mut c.server_url,
-                            false,
+                            Icon::Server,
                             s::SERVER_URL_HINT,
                         );
                         if enter_pressed(ui, &r) {
@@ -473,14 +487,22 @@ impl App {
                         .add_sized([ui.available_width(), 36.0], egui::Button::new(s::CANCEL))
                         .clicked();
                 } else {
-                    if primary_button(ui, None, s::CONNECT, vec2(ui.available_width(), 40.0), true)
-                        .clicked()
+                    if primary_button(
+                        ui,
+                        Some(Icon::ArrowRight),
+                        s::CONNECT,
+                        vec2(ui.available_width(), 46.0),
+                        true,
+                    )
+                    .clicked()
                     {
                         submit = true;
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        let line_w = ((ui.available_width() - 34.0) / 2.0).max(20.0);
+                        let line_w = ((ui.available_width() - 10.0) / 2.0
+                            - ui.spacing().item_spacing.x)
+                            .max(20.0);
                         let (l, _) = ui.allocate_exact_size(vec2(line_w, 12.0), Sense::hover());
                         ui.painter().hline(
                             l.x_range(),
@@ -504,7 +526,7 @@ impl App {
                         ui,
                         Some(Icon::Headphones),
                         s::SOLO_BUTTON,
-                        vec2(ui.available_width(), 38.0),
+                        vec2(ui.available_width(), 44.0),
                     )
                     .clicked()
                     {
@@ -676,7 +698,11 @@ impl App {
         }
 
         egui::Panel::top("room_top")
-            .exact_size(56.0)
+            .exact_size(if ui.available_height() < 600.0 {
+                48.0
+            } else {
+                60.0
+            })
             .resizable(false)
             .frame(
                 Frame::new()
@@ -685,32 +711,30 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
                     icons::logo(ui.painter(), r);
                     ui.label(
                         RichText::new(s::APP_TITLE)
-                            .font(bold_font(16.5))
+                            .font(bold_font(18.0))
                             .color(theme::TEXT),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+                    let (line, _) = ui.allocate_exact_size(vec2(1.0, 22.0), Sense::hover());
+                    ui.painter().rect_filled(line, 0.0, theme::BORDER);
+                    ui.add_space(4.0);
                     if view.solo {
-                        tag(
-                            ui,
-                            s::SOLO_ROOM_NAME,
-                            theme::accent_alpha(28),
-                            theme::accent_alpha(90),
-                            theme::TEXT,
-                            Some(theme::accent()),
+                        ui.label(
+                            RichText::new(s::SOLO_ROOM_NAME)
+                                .size(13.0)
+                                .color(theme::TEXT_DIM),
                         );
                     } else {
-                        tag(
-                            ui,
-                            &format!("{} {}", s::ROOM, room.name),
-                            theme::CARD,
-                            theme::BORDER,
-                            theme::TEXT_DIM,
-                            None,
-                        );
+                        // Leave the connection status and exit actions room even
+                        // for long names at minimum window width.
+                        let max_w = (ui.available_width() - 325.0).max(80.0);
+                        let title = format!("{} {}", s::ROOM, room.name);
+                        let g = one_line(ui, &title, font(13.0), theme::TEXT_DIM, max_w);
+                        ui.label(g).on_hover_text(title);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
@@ -735,14 +759,15 @@ impl App {
                 });
             });
 
+        let compact = ui.available_height() < 560.0;
         egui::Panel::bottom("room_bottom")
             .resizable(false)
             .frame(
                 Frame::new()
                     .fill(theme::PANEL)
-                    .inner_margin(Margin::symmetric(16, 12)),
+                    .inner_margin(Margin::symmetric(16, if compact { 8 } else { 12 })),
             )
-            .show(ui, |ui| self.add_bar_ui(ui));
+            .show(ui, |ui| self.add_bar_ui(ui, compact));
 
         // In offline solo mode, hide the empty members sidebar to give the player & queue more room.
         if !view.solo {
@@ -758,14 +783,18 @@ impl App {
         }
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(16)))
+            .frame(
+                Frame::new()
+                    .fill(theme::BG)
+                    .inner_margin(Margin::same(if compact { 10 } else { 16 })),
+            )
             .show(ui, |ui| {
                 if show_video {
                     self.video_ui(ui);
-                    ui.add_space(14.0);
+                    ui.add_space(2.0);
                 }
                 self.now_playing_ui(ui, view, &room);
-                ui.add_space(14.0);
+                ui.add_space(if compact || show_video { 2.0 } else { 8.0 });
                 if self.search_open {
                     self.search_ui(ui, view, &room);
                 } else if self.lib.open {
@@ -780,7 +809,9 @@ impl App {
     /// the height so the queue stays usable).
     fn video_ui(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
-        let h = (w * 9.0 / 16.0).min(ui.available_height() * 0.5).max(120.0);
+        let h = (w * 9.0 / 16.0)
+            .min(ui.available_height() * 0.5)
+            .min((ui.available_height() - 285.0).max(96.0));
         let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
         ui.painter().rect(
             rect,
@@ -947,7 +978,7 @@ impl App {
         }
     }
 
-    fn add_bar_ui(&mut self, ui: &mut egui::Ui) {
+    fn add_bar_ui(&mut self, ui: &mut egui::Ui, compact: bool) {
         let id = egui::Id::unique("link_input");
         let btn_w = 108.0;
         let mut submit = false;
@@ -957,9 +988,15 @@ impl App {
                     .id(id)
                     .hint_text(s::PASTE_LINK)
                     .font(font(14.5))
-                    .margin(vec2(12.0, 9.0))
+                    .margin(Margin {
+                        left: 40,
+                        right: 12,
+                        top: 11,
+                        bottom: 11,
+                    })
                     .desired_width((ui.available_width() - btn_w - 10.0).max(120.0)),
             );
+            field_icon(ui, &r, Icon::Search);
             if std::mem::take(&mut self.focus_link) {
                 r.request_focus();
             }
@@ -978,12 +1015,14 @@ impl App {
                 ui.memory_mut(|m| m.request_focus(id));
             }
         });
-        ui.add_space(-2.0);
-        ui.label(
-            RichText::new(s::PASTE_HINT)
-                .size(11.5)
-                .color(theme::TEXT_FAINT),
-        );
+        if !compact {
+            ui.add_space(-2.0);
+            ui.label(
+                RichText::new(s::PASTE_HINT)
+                    .size(11.5)
+                    .color(theme::TEXT_FAINT),
+            );
+        }
         if submit {
             let text = self.link.trim().to_string();
             if is_search(&text) {
@@ -1122,7 +1161,7 @@ impl App {
             ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
         let p = ui.painter().clone();
         if ui.rect_contains_pointer(rect) {
-            p.rect_filled(rect, 8.0, theme::CARD_HOVER);
+            p.rect_filled(rect, 10.0, theme::CARD_HOVER);
         }
         let thumb = Rect::from_min_size(
             pos2(rect.left() + 8.0, rect.center().y - 18.0),
@@ -1235,139 +1274,165 @@ impl App {
 
     fn now_playing_ui(&mut self, ui: &mut egui::Ui, view: &View, room: &RoomState) {
         let track = room.current_track().cloned();
-        // Filled in once the card's size is known: above its fill, below
-        // its content.
+        let video = self.video_rect.is_some();
+        let compact = ui.available_height() < 450.0 || video;
         let mut wash = None;
-        let card = card_frame().show(ui, |ui| {
-            wash = Some(ui.painter().add(egui::Shape::Noop));
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(144.0, 81.0), Sense::hover());
-                match &track {
-                    Some(t) => {
-                        let tex = self.thumbs.get(&t.youtube_id);
-                        paint_thumb(ui, r, tex, 8);
-                    }
-                    None => {
-                        ui.painter().rect_filled(r, 8.0, theme::accent_alpha(28));
-                        let c = r.center();
-                        icons::paint(
-                            ui.painter(),
-                            Icon::Note,
-                            Rect::from_center_size(c, vec2(30.0, 30.0)),
-                            theme::accent(),
+        let card = card_frame()
+            .fill(theme::PANEL)
+            .stroke(Stroke::new(
+                1.0,
+                theme::mix(theme::BORDER, theme::accent(), 0.2),
+            ))
+            .corner_radius(18)
+            .inner_margin(Margin::same(if compact { 12 } else { 18 }))
+            .show(ui, |ui| {
+                wash = Some(ui.painter().add(egui::Shape::Noop));
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = if compact { 2.0 } else { 6.0 };
+                ui.horizontal(|ui| {
+                    if !video {
+                        let width = if compact {
+                            128.0
+                        } else {
+                            (ui.available_width() * 0.30).clamp(144.0, 192.0)
+                        };
+                        let (r, _) =
+                            ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+                        if let Some(tex) =
+                            track.as_ref().and_then(|t| self.thumbs.get(&t.youtube_id))
+                        {
+                            paint_thumb(ui, r, Some(tex), 12);
+                        } else {
+                            vinyl_art(ui, self.vinyl.id(), r, 12);
+                        }
+                        ui.painter().rect_stroke(
+                            r,
+                            12.0,
+                            Stroke::new(1.0, Color32::from_white_alpha(24)),
+                            StrokeKind::Inside,
                         );
+                        ui.add_space(if compact { 4.0 } else { 10.0 });
                     }
-                }
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(s::NOW_PLAYING.to_uppercase())
-                                .font(bold_font(11.0))
-                                .color(theme::accent()),
-                        );
-                        if let Some(idx) = room.playback.track_index {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.spacing_mut().interact_size.y = 16.0;
+                        if !compact && track.is_some() {
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(format!("{} / {}", idx + 1, room.queue.len()))
-                                        .size(11.5)
-                                        .color(theme::TEXT_FAINT),
+                                    RichText::new(s::NOW_PLAYING.to_uppercase())
+                                        .font(bold_font(11.0))
+                                        .color(theme::accent()),
                                 );
+                                if let Some(idx) = room.playback.track_index {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} / {}",
+                                                idx + 1,
+                                                room.queue.len()
+                                            ))
+                                            .size(11.5)
+                                            .color(theme::TEXT_FAINT),
+                                        );
+                                    });
+                                }
+                            });
+                        }
+                        match &track {
+                            Some(t) => {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&t.title)
+                                            .font(bold_font(if compact { 18.0 } else { 21.0 }))
+                                            .color(theme::TEXT),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&t.title);
+                                if !video && !t.added_by.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(
+                                            RichText::new(s::ADDED_BY)
+                                                .size(12.5)
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&t.added_by)
+                                                    .size(12.5)
+                                                    .color(theme::name_color(&t.added_by)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                }
+                            }
+                            None => {
+                                ui.add_space(if compact { 8.0 } else { 22.0 });
+                                ui.label(
+                                    RichText::new(s::NOTHING_PLAYING_TITLE)
+                                        .font(bold_font(if compact { 18.0 } else { 21.0 }))
+                                        .color(theme::TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(s::NOTHING_PLAYING_HINT)
+                                        .size(12.5)
+                                        .color(theme::TEXT_DIM),
+                                );
+                            }
+                        }
+                        if track.is_some() {
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                let (text, color) = status(view);
+                                tag(
+                                    ui,
+                                    &text,
+                                    color.gamma_multiply(0.12),
+                                    color.gamma_multiply(0.35),
+                                    theme::TEXT,
+                                    Some(color),
+                                );
+                                if let Some(q) = &view.audio_quality {
+                                    let (fill, border, fg, dot) = if q.premium {
+                                        (
+                                            theme::WARN.gamma_multiply(0.16),
+                                            theme::WARN.gamma_multiply(0.45),
+                                            theme::WARN,
+                                            Some(theme::WARN),
+                                        )
+                                    } else {
+                                        (theme::CARD, theme::BORDER, theme::TEXT_DIM, None)
+                                    };
+                                    tag(ui, &q.label(), fill, border, fg, dot);
+                                }
                             });
                         }
                     });
-                    match &track {
-                        Some(t) => {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&t.title)
-                                        .font(bold_font(18.0))
-                                        .color(theme::TEXT),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&t.title);
-                            if !t.added_by.is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    ui.label(
-                                        RichText::new(s::ADDED_BY)
-                                            .size(12.5)
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                    ui.label(
-                                        RichText::new(&t.added_by)
-                                            .size(12.5)
-                                            .color(theme::name_color(&t.added_by)),
-                                    );
-                                });
-                            }
-                        }
-                        None => {
-                            ui.label(
-                                RichText::new(s::NOTHING_PLAYING_TITLE)
-                                    .font(bold_font(18.0))
-                                    .color(theme::TEXT),
-                            );
-                            ui.label(
-                                RichText::new(s::NOTHING_PLAYING_HINT)
-                                    .size(12.5)
-                                    .color(theme::TEXT_DIM),
-                            );
-                        }
-                    }
-                    if track.is_some() {
-                        ui.add_space(2.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                            let (text, color) = status(view);
-                            tag(
-                                ui,
-                                &text,
-                                color.gamma_multiply(0.12),
-                                color.gamma_multiply(0.35),
-                                theme::TEXT,
-                                Some(color),
-                            );
-                            if let Some(q) = &view.audio_quality {
-                                let (fill, border, fg, dot) = if q.premium {
-                                    (
-                                        theme::WARN.gamma_multiply(0.16),
-                                        theme::WARN.gamma_multiply(0.45),
-                                        theme::WARN,
-                                        Some(theme::WARN),
-                                    )
-                                } else {
-                                    (theme::CARD, theme::BORDER, theme::TEXT_DIM, None)
-                                };
-                                tag(ui, &q.label(), fill, border, fg, dot);
-                            }
-                        });
-                    }
                 });
+                if !compact {
+                    ui.add_space(2.0);
+                }
+                self.progress_ui(ui, view, track.as_ref());
+                self.transport_ui(ui, view, room, track.is_some());
+                if let Some(e) = &view.player_error {
+                    ui.add_space(6.0);
+                    error_box(ui, &format!("{e} {}", s::MISSING_TOOLS_PLAYBACK));
+                }
             });
-            ui.add_space(10.0);
-            self.progress_ui(ui, view, track.as_ref());
-            ui.add_space(4.0);
-            self.transport_ui(ui, view, room, track.is_some());
-            if let Some(e) = &view.player_error {
-                ui.add_space(6.0);
-                error_box(ui, &format!("{e} {}", s::MISSING_TOOLS_PLAYBACK));
-            }
-        });
-        if let (Some(idx), true) = (wash, track.is_some()) {
+        if let Some(idx) = wash {
             ui.painter()
-                .set(idx, accent_wash(card.response.rect.shrink(1.0), 11));
+                .set(idx, accent_wash(card.response.rect.shrink(1.0), 17));
         }
     }
 
     fn progress_ui(&mut self, ui: &mut egui::Ui, view: &View, track: Option<&shared::Track>) {
         let (shown, duration) = self.seek_bar(ui, view, track, true);
-        ui.add_space(-6.0);
+        ui.add_space(-2.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 14.0;
             let small = |t: String| RichText::new(t).size(12.0).color(theme::TEXT_DIM);
             ui.label(small(if track.is_some() {
                 fmt_time(shown)
@@ -1426,13 +1491,16 @@ impl App {
         };
         let frac = duration.map_or(0.0, |d| (shown as f32 / d as f32).clamp(0.0, 1.0));
         let active = duration.is_some() && (resp.hovered() || resp.dragged());
-        let h = if active { 6.0 } else { 4.0 };
+        let h = if active { 7.0 } else { 5.0 };
         let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
         let p = ui.painter();
         p.rect_filled(bar, h / 2.0, theme::BORDER);
         let done = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * frac, bar.bottom()));
         if done.width() > 0.5 {
             p.rect_filled(done, h / 2.0, theme::accent());
+        }
+        if !active && duration.is_some() {
+            p.circle_filled(pos2(done.right(), bar.center().y), 5.0, theme::accent());
         }
         if active {
             p.circle_filled(pos2(done.right(), bar.center().y), 7.0, Color32::WHITE);
@@ -1461,7 +1529,11 @@ impl App {
 
     fn transport_ui(&mut self, ui: &mut egui::Ui, view: &View, room: &RoomState, has_track: bool) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = if ui.available_width() < 490.0 {
+                6.0
+            } else {
+                10.0
+            };
             self.playback_buttons(ui, room, has_track, false);
             // Shuffle sits with the playback controls, where people look for it.
             let upcoming = room.queue.len() - room.playback.track_index.map_or(0, |i| i + 1);
@@ -1601,11 +1673,23 @@ impl App {
     }
 
     fn volume_slider(&mut self, ui: &mut egui::Ui) {
-        let r = ui.add(
-            egui::Slider::new(&mut self.volume, 0.0..=100.0)
-                .show_value(false)
-                .step_by(1.0),
-        );
+        let r = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size.y = 17.0;
+                let visuals = ui.visuals_mut();
+                visuals.selection.bg_fill = theme::accent();
+                visuals.widgets.inactive.corner_radius = CornerRadius::same(3);
+                visuals.widgets.inactive.bg_fill = theme::BORDER;
+                visuals.widgets.inactive.fg_stroke = Stroke::new(3.0, theme::accent());
+                visuals.widgets.hovered.bg_fill = theme::accent_hover();
+                ui.add(
+                    egui::Slider::new(&mut self.volume, 0.0..=100.0)
+                        .show_value(false)
+                        .handle_shape(egui::style::HandleShape::Circle)
+                        .step_by(1.0),
+                )
+            })
+            .inner;
         if r.changed() {
             self.muted_from = None;
             self.send(Command::SetVolume(self.volume));
@@ -1696,14 +1780,19 @@ impl App {
                     {
                         self.filter.clear();
                     }
-                    ui.add(
+                    let filter = ui.add(
                         egui::TextEdit::singleline(&mut self.filter)
                             .hint_text(s::SEARCH_QUEUE)
                             .font(font(13.0))
-                            .margin(vec2(8.0, 5.0))
-                            .desired_width(160.0),
+                            .margin(Margin {
+                                left: 35,
+                                right: 10,
+                                top: 7,
+                                bottom: 7,
+                            })
+                            .desired_width(ui.available_width().min(188.0)),
                     );
-                    icons::label(ui, Icon::Search, 18.0, theme::TEXT_FAINT);
+                    field_icon(ui, &filter, Icon::Search);
                 }
             });
         });
@@ -1903,14 +1992,14 @@ impl App {
         let hovered = ui.rect_contains_pointer(rect) && !dragging;
         let p = ui.painter().clone();
         if is_cur {
-            p.rect_filled(rect, 8.0, theme::accent_alpha(30));
+            p.rect_filled(rect, 11.0, theme::accent_alpha(35));
             p.rect_filled(
                 Rect::from_min_size(rect.min + vec2(0.0, 12.0), vec2(3.0, ROW_H - 24.0)),
                 2.0,
                 theme::accent(),
             );
         } else if hovered {
-            p.rect_filled(rect, 8.0, theme::CARD);
+            p.rect_filled(rect, 11.0, theme::CARD);
         }
         let num = Rect::from_min_size(rect.min, vec2(40.0, ROW_H));
         if is_cur {
@@ -2143,8 +2232,6 @@ enum RecentAction {
 }
 
 const RECENT_ROW_H: f32 = 48.0;
-/// Rows shown before the list scrolls.
-const RECENT_VISIBLE: f32 = 4.5;
 
 /// The "recent rooms" list under the connect button.
 fn recent_rooms_ui(
@@ -2158,23 +2245,12 @@ fn recent_rooms_ui(
     ui.add_space(12.0);
     section_label(ui, s::RECENT_ROOMS);
     ui.add_space(4.0);
-    egui::ScrollArea::vertical()
-        .id_salt("recent_rooms")
-        // Shrink to the space left in short windows (at least one row).
-        .max_height(
-            (RECENT_ROW_H * RECENT_VISIBLE).min(ui.available_height().max(RECENT_ROW_H + 4.0)),
-        )
-        .auto_shrink([false, true])
-        // Show the bar whenever rows are hidden (small windows), not only on hover.
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (i, r) in recent.iter().enumerate() {
-                if let Some(a) = recent_row(ui, i, r) {
-                    action = Some(a);
-                }
-            }
-        });
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for (i, r) in recent.iter().enumerate() {
+        if let Some(a) = recent_row(ui, i, r) {
+            action = Some(a);
+        }
+    }
     action
 }
 
@@ -2184,7 +2260,7 @@ fn recent_row(ui: &mut egui::Ui, i: usize, r: &crate::config::RecentRoom) -> Opt
     let hovered = ui.rect_contains_pointer(rect);
     let p = ui.painter().clone();
     if hovered {
-        p.rect_filled(rect, 8.0, theme::CARD_HOVER);
+        p.rect_filled(rect, 10.0, theme::CARD_HOVER);
     }
     let c = theme::name_color(&r.room);
     let avatar = pos2(rect.left() + 22.0, rect.center().y);
@@ -2279,22 +2355,36 @@ impl App {
                     });
                 });
                 ui.add_space(10.0);
-                // Tab bar for quick navigation without a long scrolling wall.
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    let width = (ui.available_width() - 8.0) / 3.0;
                     for (tab, label) in [
                         (SettingsTab::Audio, s::SETTINGS_TAB_AUDIO),
                         (SettingsTab::Account, s::SETTINGS_TAB_ACCOUNT),
                         (SettingsTab::Sync, s::SETTINGS_TAB_SYNC),
                     ] {
-                        if toggle_pill(ui, label, self.settings_tab == tab).clicked() {
+                        let active = self.settings_tab == tab;
+                        let color = if active {
+                            theme::accent_hover()
+                        } else {
+                            theme::TEXT_DIM
+                        };
+                        let button = egui::Button::new(
+                            RichText::new(label).font(bold_font(13.5)).color(color),
+                        )
+                        .fill(if active {
+                            theme::accent_alpha(35)
+                        } else {
+                            theme::PANEL
+                        })
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(width, 36.0));
+                        if ui.add(button).clicked() {
                             self.settings_tab = tab;
                         }
                     }
                 });
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 egui::ScrollArea::vertical()
                     .max_height((screen.height() - 180.0).max(220.0))
                     .auto_shrink([false, true])
@@ -3157,8 +3247,8 @@ fn background_panel() -> egui::CentralPanel {
 
 /// The song's colour as a soft wash over the left part of a card.
 fn accent_wash(rect: Rect, radius: u8) -> egui::Shape {
-    let strong = theme::accent_alpha(34);
-    let split = rect.left() + radius as f32;
+    let strong = theme::accent_alpha(49);
+    let split = rect.left() + 2.0 * radius as f32;
     let end = rect.left() + rect.width() * 0.72;
     // The rounded left edge, then a fade to nothing.
     let cap = egui::Shape::rect_filled(
@@ -3185,75 +3275,175 @@ fn card_frame() -> Frame {
     Frame::new()
         .fill(theme::CARD)
         .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(theme::RADIUS)
         .inner_margin(Margin::same(16))
 }
 
-/// A card centered in the remaining space (vertically too, using last frame's height).
-fn centered_card(ui: &mut egui::Ui, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let avail = ui.available_rect_before_wrap();
-    let id = egui::Id::unique(id);
-    let h: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(420.0);
-    let top = ((avail.height() - h) / 2.0).max(8.0);
-    let w = width.min(avail.width());
-    let rect = Rect::from_min_size(
-        pos2(avail.center().x - w / 2.0, avail.top() + top),
-        vec2(w, (avail.height() - top).max(0.0)),
-    );
-    let margin = 24;
-    let height = ui
-        .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-            card_frame()
-                .inner_margin(Margin::same(margin))
-                .shadow(ui.visuals().window_shadow)
-                .show(ui, |ui| {
-                    ui.set_width(w - 2.0 * margin as f32 - 2.0);
-                    add(ui);
-                })
-                .response
-                .rect
-                .height()
-        })
-        .inner;
-    if (height - h).abs() > 0.5 {
-        ui.data_mut(|d| d.insert_temp(id, height));
-        ui.ctx().request_repaint();
-    }
+/// The square sleeve crops around its centre. Bound the crop so the record
+/// stays visible even on tall windows.
+fn vinyl_art(ui: &egui::Ui, texture: egui::TextureId, rect: Rect, radius: u8) {
+    let side = rect.width().max(rect.height());
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), rect.size() / side);
+    egui::Image::from_texture((texture, rect.size()))
+        .uv(uv)
+        .corner_radius(radius)
+        .paint_at(ui, rect);
 }
 
-fn brand_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-    icons::logo(
-        ui.painter(),
-        Rect::from_center_size(r.center(), vec2(46.0, 46.0)),
+/// Keep the branding fixed and let the whole form scroll, including recent
+/// rooms and errors. Re-centre after expanding advanced settings.
+fn welcome_layout(
+    ui: &mut egui::Ui,
+    texture: egui::TextureId,
+    view: &View,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let area = ui.available_rect_before_wrap();
+    let width = area
+        .width()
+        .min(1210.0)
+        .min((area.height() * 1.65).max(688.0));
+    let left = (width * 0.48).min(width - 380.0).max(0.0);
+    let height = area.height().min(left * 1.5);
+    let bounds = Rect::from_center_size(area.center(), vec2(width, height));
+    let cover = Rect::from_min_size(bounds.min, vec2(left, height));
+    if left >= 260.0 && height >= 360.0 {
+        welcome_cover(ui, texture, view, cover);
+    } else {
+        // OS scaling or egui zoom can reduce the logical area below the native minimum.
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                icons::logo(ui.painter(), r);
+                ui.label(RichText::new(s::APP_TITLE).font(bold_font(18.0)));
+            });
+            ui.add_space(8.0);
+            add(ui);
+        });
+        return;
+    }
+    let right = Rect::from_min_max(
+        pos2(cover.right(), area.top()),
+        pos2(bounds.right(), area.bottom()),
     );
-    ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(bold_font(24.0))
-                .color(theme::TEXT),
-        );
-        ui.add(egui::Label::new(RichText::new(subtitle).color(theme::TEXT_DIM)).wrap());
+    let form = Rect::from_center_size(
+        right.center(),
+        vec2((right.width() - 48.0).min(410.0), right.height()),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(form), |ui| {
+        let id = ui.scope_id().with("form_height");
+        let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(form.height());
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add_space(((form.height() - h) * 0.5).max(4.0));
+                let top = ui.cursor().top();
+                add(ui);
+                let actual = ui.min_rect().bottom() - top;
+                if (actual - h).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(id, actual));
+                    ui.ctx().request_repaint();
+                }
+                ui.add_space(4.0);
+            });
     });
+}
+
+fn welcome_cover(ui: &egui::Ui, texture: egui::TextureId, view: &View, cover: Rect) {
+    let height = cover.height();
+    let p = ui.painter();
+    p.rect_filled(cover, 22.0, Color32::from_rgb(1, 1, 6));
+    let sleeve = Rect::from_min_max(cover.min, cover.right_bottom() - vec2(0.0, height * 0.08));
+    vinyl_art(ui, texture, sleeve, 22);
+    p.rect_stroke(
+        cover,
+        22.0,
+        Stroke::new(1.0, Color32::from_white_alpha(22)),
+        StrokeKind::Inside,
+    );
+    let pad = (cover.width() * 0.075).min(36.0);
+    let mark = Rect::from_min_size(cover.min + vec2(pad, pad), vec2(34.0, 34.0));
+    icons::logo(p, mark);
+    p.text(
+        mark.right_center() + vec2(12.0, 0.0),
+        Align2::LEFT_CENTER,
+        s::APP_TITLE,
+        bold_font(23.0),
+        theme::TEXT,
+    );
+    let size = (height * 0.055).min(40.0);
+    let base = cover.left_bottom() + vec2(pad, -pad);
+    let version = one_line(
+        ui,
+        &about_text(view),
+        font(11.0),
+        theme::TEXT_FAINT,
+        cover.width() - 2.0 * pad,
+    );
+    p.galley(
+        base - vec2(0.0, version.size().y),
+        version,
+        theme::TEXT_FAINT,
+    );
+    p.text(
+        base - vec2(0.0, 25.0),
+        Align2::LEFT_BOTTOM,
+        s::TAGLINE_SECOND,
+        bold_font(size),
+        theme::ACCENT,
+    );
+    p.text(
+        base - vec2(0.0, 25.0 + size * 1.12),
+        Align2::LEFT_BOTTOM,
+        s::TAGLINE_FIRST,
+        bold_font(size),
+        theme::TEXT,
+    );
 }
 
 fn field(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut String,
-    password: bool,
+    icon: Icon,
     hint: &str,
 ) -> egui::Response {
-    ui.label(RichText::new(label).size(12.5).color(theme::TEXT_DIM));
-    ui.add_space(-4.0);
-    ui.add(
+    ui.label(
+        RichText::new(label)
+            .font(bold_font(13.0))
+            .color(theme::TEXT_DIM),
+    );
+    ui.add_space(-2.0);
+    let r = ui.add(
         egui::TextEdit::singleline(value)
-            .password(password)
-            .hint_text(hint)
+            .password(icon == Icon::Lock)
+            .hint_text(RichText::new(hint).color(theme::TEXT_FAINT))
             .font(font(14.5))
-            .margin(vec2(10.0, 8.0))
+            .margin(Margin {
+                left: 40,
+                right: 12,
+                top: 11,
+                bottom: 11,
+            })
             .desired_width(f32::INFINITY),
-    )
+    );
+    field_icon(ui, &r, icon);
+    r
+}
+
+fn field_icon(ui: &egui::Ui, r: &egui::Response, icon: Icon) {
+    let color = if r.has_focus() {
+        theme::accent()
+    } else {
+        theme::TEXT_FAINT
+    };
+    icons::paint(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(r.rect.left_center() + vec2(20.0, 0.0), vec2(15.0, 15.0)),
+        color,
+    );
 }
 
 fn enter_pressed(ui: &egui::Ui, r: &egui::Response) -> bool {
@@ -3299,7 +3489,15 @@ fn primary_button(
         theme::TEXT_FAINT
     };
     let p = ui.painter();
-    p.rect_filled(rect, 8.0, fill);
+    p.rect_filled(rect, 11.0, fill);
+    if resp.has_focus() {
+        p.rect_stroke(
+            rect.expand(3.0),
+            13.0,
+            Stroke::new(1.5, theme::accent()),
+            StrokeKind::Inside,
+        );
+    }
     let g = p.layout_no_wrap(text.to_string(), bold_font(14.5), color);
     let icon_w = if icon.is_some() { 12.0 + 8.0 } else { 0.0 };
     let left = rect.center().x - (icon_w + g.size().x) / 2.0;
@@ -3328,14 +3526,14 @@ fn secondary_button(
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let fill = if resp.hovered() {
-        theme::accent_alpha(38)
+        theme::CARD_HOVER
     } else {
-        theme::accent_alpha(18)
+        theme::PANEL
     };
-    let border = if resp.hovered() {
+    let border = if resp.hovered() || resp.has_focus() {
         theme::accent()
     } else {
-        theme::accent_alpha(95)
+        theme::BORDER
     };
     let p = ui.painter();
     p.rect(
@@ -3370,12 +3568,21 @@ fn tag(
     text_color: Color32,
     dot: Option<Color32>,
 ) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font(12.5), text_color);
     let pad_left = if dot.is_some() { 22.0 } else { 10.0 };
+    let g = one_line(
+        ui,
+        text,
+        font(12.5),
+        text_color,
+        (ui.max_rect().width() - pad_left - 10.0).max(48.0),
+    );
     let (rect, resp) =
         ui.allocate_exact_size(vec2(g.size().x + pad_left + 10.0, 24.0), Sense::hover());
+    let resp = if g.elided {
+        resp.on_hover_text(text)
+    } else {
+        resp
+    };
     let p = ui.painter();
     p.rect(
         rect,
@@ -3560,12 +3767,22 @@ fn pending_row(ui: &mut egui::Ui, add: &PendingAdd) {
 
 fn empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
     let avail = ui.available_rect_before_wrap();
-    let h = avail.height().min(220.0);
+    let h = avail.height().clamp(0.0, 220.0);
     let rect = Rect::from_min_size(avail.min, vec2(avail.width(), h));
     ui.allocate_rect(rect, Sense::hover());
     let p = ui.painter();
-    let c = pos2(rect.center().x, rect.top() + h * 0.38);
-    p.circle_filled(c, 26.0, theme::accent_alpha(30));
+    if h < 100.0 {
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            title,
+            bold_font(15.0),
+            theme::TEXT,
+        );
+        return;
+    }
+    let c = pos2(rect.center().x, rect.top() + (h * 0.35).max(24.0));
+    p.circle_filled(c, 24.0, theme::accent_alpha(30));
     icons::paint(
         p,
         Icon::Note,
@@ -3579,7 +3796,7 @@ fn empty_state(ui: &mut egui::Ui, title: &str, hint: &str) {
         bold_font(15.0),
         theme::TEXT,
     );
-    if !hint.is_empty() {
+    if !hint.is_empty() && h > 130.0 {
         let mut job = egui::text::LayoutJob::simple(
             hint.to_string(),
             font(13.0),
@@ -3758,11 +3975,13 @@ fn member_row(ui: &mut egui::Ui, name: &str, me: bool, sync: Option<MemberSync>)
 fn sync_card(ui: &mut egui::Ui, view: &View) {
     Frame::new()
         .fill(theme::CARD)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(14)
+        .stroke(Stroke::new(1.0, theme::BORDER))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = 7.0;
+            ui.spacing_mut().interact_size.y = 18.0;
             section_label(ui, s::SYNC_TITLE);
             if view.is_solo() {
                 ui.add_space(2.0);
@@ -3895,29 +4114,16 @@ fn connection_pill(ui: &mut egui::Ui, view: &View) {
     );
 }
 
-fn footer(ui: &egui::Ui, view: &View) {
-    let rect = ui.max_rect();
-    ui.painter().text(
-        pos2(rect.center().x, rect.bottom()),
-        Align2::CENTER_BOTTOM,
-        about_text(view),
-        font(11.5),
-        theme::TEXT_FAINT,
-    );
-}
-
 fn about_text(view: &View) -> String {
     let ytdlp = if view.ytdlp_updating {
         s::YTDLP_UPDATING.to_string()
     } else {
         view.ytdlp_version.clone().unwrap_or_else(|| "—".into())
     };
-    let mut text = format!(
-        "{} {} · yt-dlp {}",
-        s::APP_TITLE,
-        env!("CARGO_PKG_VERSION"),
-        ytdlp
-    );
+    let mut text = format!("{} {}", s::APP_TITLE, env!("CARGO_PKG_VERSION"));
+    if view.ytdlp_updating || view.ytdlp_version.is_some() {
+        text.push_str(&format!(" · yt-dlp {ytdlp}"));
+    }
     if view.fake_audio {
         text.push_str(" · ");
         text.push_str(s::FAKE_AUDIO);
@@ -4044,6 +4250,9 @@ mod tests {
         let all: String = [
             s::APP_TITLE,
             s::CONNECT_HEADING,
+            s::PASSWORD_HINT,
+            s::TAGLINE_FIRST,
+            s::TAGLINE_SECOND,
             s::RECENT_ROOMS,
             s::PLAY_THIS,
             s::SEARCH,

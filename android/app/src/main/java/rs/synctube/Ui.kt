@@ -21,6 +21,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -56,6 +58,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -107,8 +114,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SliderColors
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -127,6 +132,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -162,7 +168,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-internal val CardShape = RoundedCornerShape(16.dp)
+internal val CardShape = RoundedCornerShape(20.dp)
 
 /** Extracts a vibrant accent colour from a thumbnail bitmap (mirrors desktop `thumbs.rs`). */
 private fun sampleAccent(bmp: Bitmap): Color {
@@ -225,7 +231,7 @@ fun AppRoot(engine: Engine, shared: String?, onSharedTaken: () -> Unit) {
                 sampleAccent(bmp)
             }.getOrNull()
         }
-        if (color != null) targetAccent = color
+        targetAccent = color ?: Pal.ACCENT
     }
     val accent by animateColorAsState(targetAccent, animationSpec = tween(550), label = "accent")
 
@@ -287,18 +293,36 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
         engine.connect(u, r, password, n)
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
-                .fillMaxSize()
+                .widthIn(max = 500.dp)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 28.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Logo()
-            Spacer(Modifier.height(14.dp))
-            Text(S.APP_TITLE, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT)
-            Text(S.CONNECT_HEADING, color = Pal.TEXT_DIM, fontSize = 15.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Logo()
+                Spacer(Modifier.width(10.dp))
+                Text(S.APP_TITLE, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT)
+                Spacer(Modifier.weight(1f))
+                SettingsButton(s.ytSignedIn) { showSettings = true }
+            }
+            if (LocalConfiguration.current.screenHeightDp >= 740) {
+                Spacer(Modifier.height(8.dp))
+                Image(
+                    painterResource(R.drawable.vinyl), contentDescription = null,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1.6f).clip(CardShape)
+                        .border(1.dp, Pal.BORDER, CardShape),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                S.CONNECT_HEADING, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT,
+                letterSpacing = (-0.5).sp, modifier = Modifier.fillMaxWidth(),
+            )
             if (s.ytSignedIn) {
                 Spacer(Modifier.height(8.dp))
                 val isPrem = (s.loginCheck as? LoginCheck.Ok)?.premium == true || prefs.ytPremium
@@ -318,26 +342,20 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
                     Text(label, color = badgeColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(10.dp))
             Column(
-                Modifier
-                    .widthIn(max = 480.dp)
-                    .fillMaxWidth()
-                    .clip(CardShape)
-                    .background(Pal.PANEL)
-                    .border(1.dp, Pal.BORDER, CardShape)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 UpdateBar()
-                Field(room, { room = it }, S.ROOM, S.ROOM_HINT, enabled = !busy)
+                Field(room, { room = it }, S.ROOM, S.ROOM_HINT, Icons.Rounded.Tag, enabled = !busy)
                 val recent = prefs.recentRooms.filter { !it.equals(room.trim(), ignoreCase = true) }
                 if (recent.isNotEmpty() && !busy) {
                     RecentRooms(recent) { room = it }
                 }
-                Field(nick, { nick = it }, S.NICKNAME, S.NICK_HINT, enabled = !busy)
+                Field(nick, { nick = it }, S.NICKNAME, S.NICK_HINT, Icons.Rounded.PersonOutline, enabled = !busy)
                 Field(
-                    password, { password = it }, S.PASSWORD, null, enabled = !busy, password = true,
+                    password, { password = it }, S.PASSWORD, null, Icons.Rounded.Lock, enabled = !busy, password = true,
                     ime = ImeAction.Go, onIme = { go() },
                 )
                 Row(
@@ -351,9 +369,8 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
                     Text(S.ADVANCED, color = Pal.TEXT_DIM, fontSize = 14.sp)
                 }
                 if (advanced) {
-                    Field(server, { server = it }, S.SERVER_URL, S.SERVER_URL_HINT, enabled = !busy, keyboard = KeyboardType.Uri)
+                    Field(server, { server = it }, S.SERVER_URL, S.SERVER_URL_HINT, Icons.Rounded.Dns, enabled = !busy, keyboard = KeyboardType.Uri)
                 }
-                Spacer(Modifier.height(2.dp))
                 if (busy) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = accent)
@@ -375,6 +392,8 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(S.CONNECT, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Row(
@@ -393,10 +412,10 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = accent.copy(alpha = 0.10f),
+                            containerColor = Pal.PANEL,
                             contentColor = Pal.TEXT,
                         ),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Pal.BORDER),
                     ) {
                         Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
@@ -404,25 +423,8 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
-            Text(S.ABOUT, color = Pal.TEXT_FAINT, fontSize = 12.sp)
-        }
-        // Top-right Settings button so YouTube Premium login / audio settings work before joining.
-        Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) {
-            IconButton(onClick = { showSettings = true }) {
-                Box {
-                    Icon(Icons.Rounded.Tune, S.SETTINGS, tint = Pal.TEXT_DIM)
-                    if (s.ytSignedIn) {
-                        Box(
-                            Modifier
-                                .size(8.dp)
-                                .align(Alignment.TopEnd)
-                                .clip(CircleShape)
-                                .background(Pal.GOOD),
-                        )
-                    }
-                }
-            }
+            Spacer(Modifier.height(14.dp))
+            Text("${S.APP_TITLE} ${BuildConfig.VERSION_NAME}", color = Pal.TEXT_FAINT, fontSize = 12.sp)
         }
     }
     if (showSettings) SettingsDialog(engine, s) { showSettings = false }
@@ -496,15 +498,19 @@ private fun RecentRooms(rooms: List<String>, onPick: (String) -> Unit) {
 
 @Composable
 private fun Logo() {
-    Box(
-        Modifier
-            .size(72.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Pal.ACCENT.copy(alpha = 0.16f))
-            .border(1.dp, Pal.ACCENT.copy(alpha = 0.4f), RoundedCornerShape(20.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(Icons.Rounded.MusicNote, null, tint = Pal.ACCENT, modifier = Modifier.size(38.dp))
+    // The tiles occupy 52 of the launcher's 108 units. Remove its mask padding.
+    Box(Modifier.size(30.dp)) {
+        Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.requiredSize(62.dp))
+    }
+}
+
+@Composable
+private fun SettingsButton(signedIn: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Box {
+            Icon(Icons.Rounded.Tune, S.SETTINGS, tint = Pal.TEXT_DIM)
+            if (signedIn) Dot(Pal.GOOD, 7, Modifier.align(Alignment.TopEnd))
+        }
     }
 }
 
@@ -514,6 +520,7 @@ private fun Field(
     onChange: (String) -> Unit,
     label: String,
     hint: String?,
+    icon: ImageVector,
     enabled: Boolean = true,
     password: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Text,
@@ -524,6 +531,7 @@ private fun Field(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
+        leadingIcon = { Icon(icon, null, modifier = Modifier.size(20.dp)) },
         placeholder = hint?.let { { Text(it, color = Pal.TEXT_FAINT) } },
         singleLine = true,
         enabled = enabled,
@@ -533,7 +541,7 @@ private fun Field(
             imeAction = ime,
         ),
         keyboardActions = KeyboardActions(onGo = { onIme?.invoke() }),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = fieldColors(),
         modifier = Modifier.fillMaxWidth(),
     )
@@ -544,11 +552,13 @@ internal fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = Pal.FIELD,
     unfocusedContainerColor = Pal.FIELD,
     disabledContainerColor = Pal.FIELD,
-    focusedBorderColor = Pal.ACCENT,
+    focusedLeadingIconColor = LocalAccent.current,
+    unfocusedLeadingIconColor = Pal.TEXT_FAINT,
+    focusedBorderColor = LocalAccent.current,
     unfocusedBorderColor = Pal.BORDER,
-    focusedLabelColor = Pal.ACCENT,
+    focusedLabelColor = LocalAccent.current,
     unfocusedLabelColor = Pal.TEXT_DIM,
-    cursorColor = Pal.ACCENT,
+    cursorColor = LocalAccent.current,
 )
 
 private fun connText(c: ConnState) = when (c) {
@@ -579,8 +589,9 @@ internal fun RoomScreen(
     val nowIndex = 1 + (if (s.conn !is ConnState.Connected) 1 else 0) + (if (s.focusLost) 1 else 0)
     val showMini by remember(nowIndex) {
         derivedStateOf {
-            list.firstVisibleItemIndex > nowIndex ||
-                (list.firstVisibleItemIndex == nowIndex && list.firstVisibleItemScrollOffset > 420)
+            val first = list.firstVisibleItemIndex
+            val playerHeight = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == nowIndex }?.size ?: 0
+            first > nowIndex || (first == nowIndex && list.firstVisibleItemScrollOffset > playerHeight * 0.8f)
         }
     }
     val opened = s.library.playlists.firstOrNull { lib.forYou && it.id == lib.playlist }
@@ -692,6 +703,8 @@ private fun TopBar(
     var menu by remember { mutableStateOf(false) }
     val accent = LocalAccent.current
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Logo()
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(room.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -726,20 +739,7 @@ private fun TopBar(
                 Text("${s.members.size}", color = Pal.TEXT, fontSize = 14.sp)
             }
         }
-        IconButton(onClick = onSettings) {
-            Box {
-                Icon(Icons.Rounded.Tune, S.SETTINGS, tint = Pal.TEXT_DIM)
-                if (s.ytSignedIn) {
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(Pal.GOOD),
-                    )
-                }
-            }
-        }
+        SettingsButton(s.ytSignedIn, onSettings)
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, S.MORE, tint = Pal.TEXT_DIM) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Pal.CARD) {
@@ -783,8 +783,8 @@ private fun Banner(text: String, color: Color, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-private fun Dot(color: Color, size: Int = 8) {
-    Box(Modifier.size(size.dp).clip(CircleShape).background(color))
+private fun Dot(color: Color, size: Int = 8, modifier: Modifier = Modifier) {
+    Box(modifier.size(size.dp).clip(CircleShape).background(color))
 }
 
 private fun statusOf(s: UiState, accent: Color = Pal.ACCENT): Pair<String, Color> {
@@ -822,46 +822,40 @@ private fun statusOf(s: UiState, accent: Color = Pal.ACCENT): Pair<String, Color
 private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<String>, lib: LibraryUiState) {
     val track = room.currentTrack()
     val accent = LocalAccent.current
-    val wash = if (track != null) {
-        Brush.verticalGradient(listOf(accent.copy(alpha = 0.14f), Color.Transparent))
-    } else {
-        Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
-    }
+    val wash = Brush.linearGradient(listOf(accent.copy(alpha = 0.21f), Color.Transparent))
     Column(
         Modifier
             .fillMaxWidth()
             .clip(CardShape)
             .background(Pal.PANEL)
             .background(wash)
-            .border(1.dp, if (track != null) accent.copy(alpha = 0.25f) else Pal.BORDER, CardShape)
+            .border(1.dp, accent.copy(alpha = 0.24f), CardShape)
             .padding(14.dp),
     ) {
         Box(
             Modifier
+                .widthIn(max = 480.dp)
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
+                .align(Alignment.CenterHorizontally)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Pal.CARD)
-                .border(1.dp, Pal.BORDER.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center,
+                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp)),
         ) {
-            if (track != null) {
-                AsyncImage(
-                    model = YouTubeUrl.thumbUrl(track.youtubeId),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(Icons.Rounded.MusicNote, null, tint = Pal.TEXT_FAINT, modifier = Modifier.size(48.dp))
-            }
+            val vinyl = painterResource(R.drawable.vinyl)
+            AsyncImage(
+                model = track?.let { YouTubeUrl.thumbUrl(it.youtubeId) },
+                contentDescription = null,
+                placeholder = vinyl, error = vinyl, fallback = vinyl,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         Spacer(Modifier.height(12.dp))
         if (track == null) {
-            Text(S.NOTHING_PLAYING_TITLE, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Pal.TEXT)
+            Text(S.NOTHING_PLAYING_TITLE, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Pal.TEXT)
             Text(S.NOTHING_PLAYING_HINT, fontSize = 14.sp, color = Pal.TEXT_DIM)
         } else {
-            Text(track.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Pal.TEXT, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(track.title, fontSize = 20.sp, lineHeight = 25.sp, letterSpacing = (-0.35).sp, fontWeight = FontWeight.SemiBold, color = Pal.TEXT, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (track.addedBy.isNotEmpty()) {
                     Text(
@@ -908,24 +902,26 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { engine.previous() }, enabled = track != null, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Rounded.SkipPrevious, null, tint = if (track != null) Pal.TEXT else Pal.TEXT_FAINT, modifier = Modifier.size(34.dp))
+                Icon(Icons.Rounded.SkipPrevious, S.PREVIOUS, tint = if (track != null) Pal.TEXT else Pal.TEXT_FAINT, modifier = Modifier.size(34.dp))
             }
             val playing = s.isPlaying || room.waitingForReady
             val loading = s.phase == Phase.Resolving || s.phase == Phase.Buffering
             FilledIconButton(
                 onClick = { engine.togglePlay() },
                 enabled = track != null || room.queue.isNotEmpty(),
-                modifier = Modifier.size(68.dp),
+                modifier = Modifier.size(64.dp)
+                    .border(4.dp, if (track != null) accent.copy(alpha = 0.18f) else Color.Transparent, CircleShape)
+                    .padding(4.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent, contentColor = Pal.ON_ACCENT),
             ) {
                 if (loading) {
                     CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.8.dp, color = Pal.ON_ACCENT)
                 } else {
-                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, modifier = Modifier.size(38.dp))
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) S.PAUSE else S.PLAY, modifier = Modifier.size(38.dp))
                 }
             }
             IconButton(onClick = { engine.next() }, enabled = track != null, modifier = Modifier.size(56.dp)) {
-                Icon(Icons.Rounded.SkipNext, null, tint = if (track != null) Pal.TEXT else Pal.TEXT_FAINT, modifier = Modifier.size(34.dp))
+                Icon(Icons.Rounded.SkipNext, S.NEXT, tint = if (track != null) Pal.TEXT else Pal.TEXT_FAINT, modifier = Modifier.size(34.dp))
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -938,9 +934,10 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
                 value = s.volume.toFloat(),
                 onValueChange = { engine.setVolume(it.toInt()) },
                 valueRange = 0f..100f,
-                colors = sliderColors(),
                 modifier = Modifier.weight(1f).height(32.dp),
             )
+            Spacer(Modifier.width(8.dp))
+            Text("${s.volume}%", fontSize = 12.sp, color = Pal.TEXT_DIM, modifier = Modifier.width(38.dp))
         }
     }
 }
@@ -1041,10 +1038,10 @@ private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -
             }
             val playing = s.isPlaying || room.waitingForReady
             IconButton(onClick = { engine.togglePlay() }) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Pal.TEXT, modifier = Modifier.size(30.dp))
+                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) S.PAUSE else S.PLAY, tint = Pal.TEXT, modifier = Modifier.size(30.dp))
             }
             IconButton(onClick = { engine.next() }) {
-                Icon(Icons.Rounded.SkipNext, null, tint = Pal.TEXT_DIM, modifier = Modifier.size(28.dp))
+                Icon(Icons.Rounded.SkipNext, S.NEXT, tint = Pal.TEXT_DIM, modifier = Modifier.size(28.dp))
             }
         }
         Box(Modifier.fillMaxWidth().height(3.dp).background(Pal.BORDER)) {
@@ -1063,7 +1060,6 @@ private fun ThinSlider(
     enabled: Boolean = true,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     onValueChangeFinished: (() -> Unit)? = null,
-    @Suppress("UNUSED_PARAMETER") colors: SliderColors? = null,
 ) {
     val accent = LocalAccent.current
     val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
@@ -1077,7 +1073,7 @@ private fun ThinSlider(
         thumb = {
             Box(
                 Modifier
-                    .size(16.dp)
+                    .size(13.dp)
                     .clip(CircleShape)
                     .background(if (enabled) accent else Pal.TEXT_FAINT),
             )
@@ -1090,13 +1086,6 @@ private fun ThinSlider(
         },
     )
 }
-
-@Composable
-private fun sliderColors() = SliderDefaults.colors(
-    thumbColor = Pal.ACCENT,
-    activeTrackColor = Pal.ACCENT,
-    inactiveTrackColor = Pal.BORDER,
-)
 
 @Composable
 private fun SeekBar(engine: Engine, track: Track?) {
@@ -1121,7 +1110,6 @@ private fun SeekBar(engine: Engine, track: Track?) {
             },
             valueRange = 0f..(if (dur > 0) dur.toFloat() else 1f),
             enabled = track != null && dur > 0,
-            colors = sliderColors(),
             modifier = Modifier.height(32.dp),
         )
         Row(Modifier.fillMaxWidth()) {
@@ -1168,7 +1156,7 @@ private fun AddField(engine: Engine, s: UiState) {
                 } else {
                     Row {
                         IconButton(onClick = { text = "" }) { Icon(Icons.Rounded.Close, S.CLEAR_TEXT, tint = Pal.TEXT_DIM) }
-                        IconButton(onClick = { go(text) }) { Icon(Icons.AutoMirrored.Rounded.Send, S.SEND, tint = Pal.ACCENT) }
+                        IconButton(onClick = { go(text) }) { Icon(Icons.AutoMirrored.Rounded.Send, S.SEND, tint = LocalAccent.current) }
                     }
                 }
             },
@@ -1181,7 +1169,7 @@ private fun AddField(engine: Engine, s: UiState) {
         )
         if (s.pendingAdds.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Pal.ACCENT)
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = LocalAccent.current)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (s.pendingAdds.size > 1) "${S.ADDING} (${s.pendingAdds.size})" else S.ADDING,
@@ -1212,7 +1200,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.searchItems(
     when {
         sv.loading -> item(key = "search-loading") {
             Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Pal.ACCENT)
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalAccent.current)
                 Spacer(Modifier.width(10.dp))
                 Text(S.SEARCHING, color = Pal.TEXT_DIM)
             }
@@ -1233,7 +1221,7 @@ internal fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
         onClick = onClick,
         label = { Text(text) },
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = Pal.ACCENT.copy(alpha = 0.2f),
+            selectedContainerColor = LocalAccent.current.copy(alpha = 0.2f),
             selectedLabelColor = Pal.TEXT,
             labelColor = Pal.TEXT_DIM,
         ),
@@ -1281,10 +1269,9 @@ internal fun Thumb(url: String?, modifier: Modifier) {
             .background(Pal.CARD),
         contentAlignment = Alignment.Center,
     ) {
+        Icon(Icons.Rounded.MusicNote, null, tint = Pal.TEXT_FAINT, modifier = Modifier.size(18.dp))
         if (url != null) {
             AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
-            Icon(Icons.Rounded.MusicNote, null, tint = Pal.TEXT_FAINT, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -1296,7 +1283,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.queueItems(
     drag: QueueDrag,
     lib: LibraryUiState,
 ) {
-    item(key = "queue-head") {
+    if (room.queue.isNotEmpty()) item(key = "queue-head") {
         val totalMs = remember(room.queue) { room.queue.sumOf { it.durationMs ?: 0L } }
         val summary = if (totalMs > 0L) "${S.songs(room.queue.size)} · ${fmt(totalMs)}" else S.songs(room.queue.size)
         Column(Modifier.padding(start = 4.dp, bottom = 2.dp)) {
@@ -1313,8 +1300,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.queueItems(
     if (room.queue.isEmpty()) {
         item(key = "queue-empty") {
             Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = LocalAccent.current, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(S.QUEUE_EMPTY_TITLE, color = Pal.TEXT, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                Text(S.QUEUE_EMPTY_HINT, color = Pal.TEXT_DIM, fontSize = 13.sp)
+                Text(S.QUEUE_EMPTY_HINT, color = Pal.TEXT_DIM, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
         return
@@ -1379,15 +1368,15 @@ private fun QueueRow(
                     when {
                         lifted -> Pal.RAISED
                         current -> accent.copy(alpha = 0.14f)
-                        else -> Pal.PANEL
+                        else -> Color.Transparent
                     },
                 )
-                .then(if (current || lifted) Modifier.border(1.dp, accent.copy(alpha = 0.55f), shape) else Modifier)
+                .then(if (lifted) Modifier.border(1.dp, accent.copy(alpha = 0.55f), shape) else Modifier)
                 .clickable { engine.playTrack(t.id) }
                 .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(26.dp)) {
+            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
                 if (current) {
                     Icon(Icons.Rounded.GraphicEq, null, tint = accent, modifier = Modifier.size(18.dp))
                 } else {
@@ -1400,6 +1389,7 @@ private fun QueueRow(
                 Text(
                     t.title,
                     color = if (past) Pal.TEXT_DIM else Pal.TEXT,
+                    lineHeight = 19.sp,
                     fontSize = 14.sp,
                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 2,
@@ -1442,7 +1432,13 @@ internal fun SettingsDialog(engine: Engine, s: UiState, onClose: () -> Unit) {
     val accent = LocalAccent.current
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(S.SETTINGS) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Tune, null, tint = accent)
+                Spacer(Modifier.width(10.dp))
+                Text(S.SETTINGS, style = MaterialTheme.typography.titleLarge)
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // YouTube account (Premium) card
@@ -1563,7 +1559,6 @@ internal fun SettingsDialog(engine: Engine, s: UiState, onClose: () -> Unit) {
                     onValueChange = { offset = (Math.round(it / 5f) * 5).toFloat() },
                     onValueChangeFinished = { engine.setAudioOffset(offset.toInt()) },
                     valueRange = -300f..300f,
-                    colors = sliderColors(),
                 )
                 Text(S.AUDIO_OFFSET_EXPLAIN, color = Pal.TEXT_DIM, fontSize = 13.sp)
             }

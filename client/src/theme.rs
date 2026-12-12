@@ -8,23 +8,24 @@ use eframe::egui::{
     Margin, Stroke, TextStyle,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x10, 0x11, 0x16);
-pub const PANEL: Color32 = Color32::from_rgb(0x15, 0x17, 0x1e);
-pub const CARD: Color32 = Color32::from_rgb(0x1c, 0x1f, 0x28);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(0x24, 0x28, 0x33);
-pub const FIELD: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x12);
-pub const BORDER: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x3a);
-pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xea, 0xf0);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xb0);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x6a, 0x70, 0x80);
-/// The brand accent: the logo, and the UI while no song colours it.
-pub const ACCENT: Color32 = Color32::from_rgb(0x8b, 0x7b, 0xff);
+pub const BG: Color32 = Color32::from_rgb(0x0c, 0x0b, 0x12);
+pub const PANEL: Color32 = Color32::from_rgb(0x13, 0x12, 0x1c);
+pub const CARD: Color32 = Color32::from_rgb(0x1b, 0x19, 0x27);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(0x28, 0x25, 0x38);
+pub const FIELD: Color32 = Color32::from_rgb(0x19, 0x17, 0x23);
+pub const BORDER: Color32 = Color32::from_rgb(0x36, 0x33, 0x46);
+pub const TEXT: Color32 = Color32::from_rgb(0xf7, 0xf6, 0xfc);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0xbf, 0xbb, 0xcd);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x99, 0x94, 0xab);
+/// Lavender controls when no song colours the UI.
+pub const ACCENT: Color32 = Color32::from_rgb(0xb9, 0x9c, 0xff);
+pub const LOGO_FRONT: Color32 = Color32::from_rgb(0x8b, 0x7b, 0xff);
 pub const ACCENT_2: Color32 = Color32::from_rgb(0xec, 0x5c, 0xa8);
-pub const GOOD: Color32 = Color32::from_rgb(0x4a, 0xde, 0x80);
-pub const WARN: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
-pub const BAD: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
+pub const GOOD: Color32 = Color32::from_rgb(0x61, 0xe3, 0xb1);
+pub const WARN: Color32 = Color32::from_rgb(0xff, 0xbe, 0x70);
+pub const BAD: Color32 = Color32::from_rgb(0xff, 0x88, 0x95);
 
-pub const RADIUS: u8 = 10;
+pub const RADIUS: u8 = 16;
 
 /// Semi-bold font family (for titles and emphasis).
 pub fn bold() -> FontFamily {
@@ -62,7 +63,7 @@ pub fn accent_hover() -> Color32 {
 
 /// Text and icons drawn on an accent fill. Every accent is kept light
 /// enough ([`ACCENT_LUM`]) for dark text to read well on it.
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x12);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x16, 0x0e, 0x29);
 
 /// Accent color with the given alpha (0–255).
 pub fn accent_alpha(a: u8) -> Color32 {
@@ -92,7 +93,7 @@ pub fn luminance(c: Color32) -> f32 {
 
 /// Allowed luminance of an accent: light enough to read as text on the dark
 /// panels and under dark text, not so light that it glares.
-pub const ACCENT_LUM: std::ops::RangeInclusive<f32> = 0.24..=0.60;
+pub const ACCENT_LUM: std::ops::RangeInclusive<f32> = 0.30..=0.60;
 const ACCENT_MIN_SAT: f32 = 0.42;
 
 /// Turns a colour taken from a thumbnail into a usable accent: same hue,
@@ -281,7 +282,7 @@ fn style(style: &mut egui::Style) {
     v.slider_trailing_fill = true;
     v.weak_text_color = Some(TEXT_DIM);
 
-    let r = CornerRadius::same(8);
+    let r = CornerRadius::same(10);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = CARD;
     w.noninteractive.weak_bg_fill = CARD;
@@ -295,14 +296,14 @@ fn style(style: &mut egui::Style) {
     w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     w.inactive.corner_radius = r;
 
-    w.hovered.bg_fill = Color32::from_rgb(0x30, 0x34, 0x42);
+    w.hovered.bg_fill = Color32::from_rgb(0x37, 0x32, 0x49);
     w.hovered.weak_bg_fill = CARD_HOVER;
-    w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x3d, 0x42, 0x52));
+    w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x62, 0x5a, 0x79));
     w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     w.hovered.corner_radius = r;
     w.hovered.expansion = 0.0;
 
-    w.active.weak_bg_fill = Color32::from_rgb(0x2c, 0x30, 0x3c);
+    w.active.weak_bg_fill = Color32::from_rgb(0x36, 0x30, 0x4a);
     w.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     w.active.corner_radius = r;
     w.active.expansion = 0.0;
@@ -346,6 +347,16 @@ mod tests {
             assert!(contrast >= 4.5, "{rgb:?} contrast {contrast}");
         }
         assert!(ACCENT_LUM.contains(&luminance(ACCENT)));
+    }
+
+    #[test]
+    fn secondary_text_is_readable_on_dark_surfaces() {
+        for background in [BG, PANEL, CARD, FIELD] {
+            for text in [TEXT_DIM, TEXT_FAINT, ACCENT] {
+                let contrast = (luminance(text) + 0.05) / (luminance(background) + 0.05);
+                assert!(contrast >= 4.5, "{text:?} over {background:?}: {contrast}");
+            }
+        }
     }
 
     #[test]

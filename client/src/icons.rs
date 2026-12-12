@@ -28,6 +28,11 @@ pub enum Icon {
     Radio,
     Headphones,
     External,
+    Room,
+    Person,
+    Lock,
+    Server,
+    ArrowRight,
 }
 
 /// A framed button showing `icon`, `size` points square.
@@ -58,8 +63,8 @@ pub fn ghost(ui: &mut egui::Ui, icon: Icon, size: f32, enabled: bool) -> Respons
     } else {
         theme::TEXT_DIM
     };
-    if enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, 6.0, theme::CARD_HOVER);
+    if enabled && (resp.hovered() || resp.has_focus()) {
+        ui.painter().rect_filled(rect, 9.0, theme::CARD_HOVER);
     }
     paint(ui.painter(), icon, rect.shrink(size * 0.27), color);
     if enabled {
@@ -101,6 +106,17 @@ pub fn round(ui: &mut egui::Ui, icon: Icon, size: f32, enabled: bool) -> Respons
     } else {
         theme::accent()
     };
+    if enabled && size > 32.0 {
+        ui.painter().circle_filled(
+            rect.center(),
+            size / 2.0 + 4.0,
+            theme::accent_alpha(if resp.has_focus() || resp.hovered() {
+                70
+            } else {
+                24
+            }),
+        );
+    }
     ui.painter().circle_filled(rect.center(), size / 2.0, fill);
     let mut inner = rect.shrink(size * 0.32);
     if icon == Icon::Play {
@@ -138,7 +154,7 @@ pub fn logo(painter: &egui::Painter, r: Rect) {
     let back = Rect::from_min_size(r.min + vec2(s * 0.22, 0.0), vec2(s * 0.78, s * 0.78));
     let front = Rect::from_min_size(r.min + vec2(0.0, s * 0.22), vec2(s * 0.78, s * 0.78));
     painter.rect_filled(back, s * 0.18, theme::ACCENT_2);
-    painter.rect_filled(front, s * 0.18, theme::ACCENT);
+    painter.rect_filled(front, s * 0.18, theme::LOGO_FRONT);
     let c = front.center();
     let h = s * 0.2;
     tri(
@@ -199,7 +215,7 @@ pub fn app_icon(size: u32) -> egui::IconData {
                         Some(if in_tri(x, y) {
                             Color32::WHITE
                         } else {
-                            theme::ACCENT
+                            theme::LOGO_FRONT
                         })
                     } else if rounded(x, y, bx, by) {
                         Some(theme::ACCENT_2)
@@ -240,7 +256,62 @@ pub fn paint(painter: &egui::Painter, icon: Icon, r: Rect, color: Color32) {
     let (cx, cy) = (r.center().x, r.center().y);
     let w = r.width();
     let stroke = Stroke::new((w * 0.14).max(1.5), color);
+    let thin = Stroke::new((w * 0.1).max(1.4), color);
     match icon {
+        Icon::Room => {
+            for f in [0.32, 0.68] {
+                painter.line_segment(
+                    [pos2(l + w * (f + 0.08), t), pos2(l + w * (f - 0.08), b)],
+                    thin,
+                );
+                painter.line_segment([pos2(l, t + w * f), pos2(rt, t + w * f)], thin);
+            }
+        }
+        Icon::Person => {
+            painter.circle_stroke(pos2(cx, t + w * 0.24), w * 0.22, thin);
+            let pts = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * i as f32 / 16.0;
+                    pos2(cx + w * 0.41 * a.cos(), b - w * 0.34 * a.sin())
+                })
+                .collect();
+            painter.add(Shape::line(pts, thin));
+        }
+        Icon::Lock => {
+            painter.rect_stroke(
+                Rect::from_min_max(pos2(l + w * 0.26, t), pos2(rt - w * 0.26, cy + w * 0.2)),
+                w * 0.24,
+                thin,
+                egui::StrokeKind::Middle,
+            );
+            painter.rect(
+                Rect::from_min_max(pos2(l + w * 0.08, t + w * 0.42), pos2(rt - w * 0.08, b)),
+                2.0,
+                theme::FIELD,
+                thin,
+                egui::StrokeKind::Middle,
+            );
+            painter.circle_filled(pos2(cx, t + w * 0.7), w * 0.07, color);
+        }
+        Icon::Server => {
+            for y in [t + w * 0.23, b - w * 0.23] {
+                painter.rect_stroke(
+                    Rect::from_center_size(pos2(cx, y), vec2(w, w * 0.38)),
+                    2.0,
+                    thin,
+                    egui::StrokeKind::Middle,
+                );
+                painter.circle_filled(pos2(l + w * 0.2, y), w * 0.06, color);
+            }
+        }
+        Icon::ArrowRight => {
+            painter.line_segment([pos2(l, cy), pos2(rt, cy)], stroke);
+            painter.add(Shape::line(
+                vec![pos2(cx, t), pos2(rt, cy), pos2(cx, b)],
+                stroke,
+            ));
+        }
+
         Icon::Play => tri(
             painter,
             [pos2(l + w * 0.1, t), pos2(rt, cy), pos2(l + w * 0.1, b)],

@@ -15,20 +15,20 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.pow
 
 object Pal {
-    val BG = Color(0xFF101116)
-    val PANEL = Color(0xFF15171E)
-    val CARD = Color(0xFF1C1F28)
-    val RAISED = Color(0xFF252935)
-    val FIELD = Color(0xFF0C0D12)
-    val BORDER = Color(0xFF2A2E3A)
-    val TEXT = Color(0xFFE8EAF0)
-    val TEXT_DIM = Color(0xFF9AA0B0)
-    val TEXT_FAINT = Color(0xFF6A7080)
-    val ACCENT = Color(0xFF8B7BFF)
-    val GOOD = Color(0xFF4ADE80)
-    val WARN = Color(0xFFFBBF24)
-    val BAD = Color(0xFFF87171)
-    val ON_ACCENT = Color(0xFF0C0D12)
+    val BG = Color(0xFF0C0B12)
+    val PANEL = Color(0xFF13121C)
+    val CARD = Color(0xFF1B1927)
+    val RAISED = Color(0xFF282538)
+    val FIELD = Color(0xFF191723)
+    val BORDER = Color(0xFF363346)
+    val TEXT = Color(0xFFF7F6FC)
+    val TEXT_DIM = Color(0xFFBFBBCD)
+    val TEXT_FAINT = Color(0xFF9994AB)
+    val ACCENT = Color(0xFFB99CFF)
+    val GOOD = Color(0xFF61E3B1)
+    val WARN = Color(0xFFFFBE70)
+    val BAD = Color(0xFFFF8895)
+    val ON_ACCENT = Color(0xFF160E29)
 }
 
 private val scheme = darkColorScheme(
@@ -85,7 +85,7 @@ fun accentFromRgb(r: Int, g: Int, b: Int): Color {
     repeat(40) {
         val l = srgbLuminance(c)
         c = when {
-            l < 0.24f -> lerp(c, Color.White, 0.06f)
+            l < 0.30f -> lerp(c, Color.White, 0.06f)
             l > 0.60f -> lerp(c, Color.Black, 0.04f)
             else -> return c
         }

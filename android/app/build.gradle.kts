@@ -22,13 +22,14 @@ val keystoreProps = Properties().apply {
 android {
     namespace = "rs.synctube"
     compileSdk = 35
+    sourceSets.getByName("main").res.srcDir("../../shared/res")
 
     defaultConfig {
         applicationId = "rs.synctube"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.10.0"
+        versionCode = 11
+        versionName = "0.10.1"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${serverUrl.replace("\"", "")}\"")
     }
 
