@@ -3,8 +3,6 @@
 pub const APP_TITLE: &str = "SyncTube";
 
 // Connect screen
-pub const TAGLINE_FIRST: &str = "Ista pesma.";
-pub const TAGLINE_SECOND: &str = "Isti trenutak.";
 pub const PASSWORD_HINT: &str = "Ako soba ima lozinku";
 pub const CONNECT_HEADING: &str = "Poveži se sa ekipom";
 pub const SERVER_URL: &str = "Adresa servera";

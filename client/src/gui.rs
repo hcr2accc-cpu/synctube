@@ -305,7 +305,7 @@ impl App {
         }
         let mut retry = false;
         background_panel().show(ui, |ui| {
-            welcome_layout(ui, self.vinyl.id(), view, |ui| {
+            welcome_layout(ui, view, |ui| {
                 ui.label(RichText::new(s::DEPS_HEADING).font(bold_font(24.0)));
                 ui.label(RichText::new(s::DEPS_EXPLAIN).color(theme::TEXT_DIM));
                 ui.add_space(14.0);
@@ -411,7 +411,7 @@ impl App {
         let mut cancel = false;
         let mut recent_action = None;
         background_panel().show(ui, |ui| {
-            welcome_layout(ui, self.vinyl.id(), view, |ui| {
+            welcome_layout(ui, view, |ui| {
                 if ui.ctx().content_rect().height() < 610.0 {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.spacing_mut().interact_size.y = 22.0;
@@ -3290,116 +3290,72 @@ fn vinyl_art(ui: &egui::Ui, texture: egui::TextureId, rect: Rect, radius: u8) {
         .paint_at(ui, rect);
 }
 
-/// Keep the branding fixed and let the whole form scroll, including recent
-/// rooms and errors. Re-centre after expanding advanced settings.
-fn welcome_layout(
-    ui: &mut egui::Ui,
-    texture: egui::TextureId,
-    view: &View,
-    add: impl FnOnce(&mut egui::Ui),
-) {
+/// Keep the login form centred and scroll all fields together on short screens.
+fn welcome_layout(ui: &mut egui::Ui, view: &View, add: impl FnOnce(&mut egui::Ui)) {
     let area = ui.available_rect_before_wrap();
-    let width = area
-        .width()
-        .min(1210.0)
-        .min((area.height() * 1.65).max(688.0));
-    let left = (width * 0.48).min(width - 380.0).max(0.0);
-    let height = area.height().min(left * 1.5);
-    let bounds = Rect::from_center_size(area.center(), vec2(width, height));
-    let cover = Rect::from_min_size(bounds.min, vec2(left, height));
-    if left >= 260.0 && height >= 360.0 {
-        welcome_cover(ui, texture, view, cover);
-    } else {
-        // OS scaling or egui zoom can reduce the logical area below the native minimum.
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                icons::logo(ui.painter(), r);
-                ui.label(RichText::new(s::APP_TITLE).font(bold_font(18.0)));
-            });
-            ui.add_space(8.0);
-            add(ui);
-        });
-        return;
+    let compact = area.height() < 610.0;
+    let width = area.width().min(464.0);
+    let form = Rect::from_center_size(area.center(), vec2(width, area.height()));
+    let side_logo = compact && form.left() - area.left() >= 110.0;
+    if side_logo {
+        let logo = Rect::from_min_size(area.min + vec2(2.0, 6.0), vec2(22.0, 22.0));
+        icons::logo(ui.painter(), logo);
+        ui.painter().text(
+            logo.right_center() + vec2(6.0, 0.0),
+            Align2::LEFT_CENTER,
+            s::APP_TITLE,
+            bold_font(16.0),
+            theme::TEXT,
+        );
     }
-    let right = Rect::from_min_max(
-        pos2(cover.right(), area.top()),
-        pos2(bounds.right(), area.bottom()),
-    );
-    let form = Rect::from_center_size(
-        right.center(),
-        vec2((right.width() - 48.0).min(410.0), right.height()),
-    );
     ui.scope_builder(UiBuilder::new().max_rect(form), |ui| {
         let id = ui.scope_id().with("form_height");
         let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(form.height());
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add_space(((form.height() - h) * 0.5).max(4.0));
+                ui.add_space(((form.height() - h) * 0.5).max(2.0));
                 let top = ui.cursor().top();
-                add(ui);
+                let frame = if compact {
+                    Frame::new().inner_margin(Margin::symmetric(16, 0))
+                } else {
+                    card_frame()
+                        .fill(theme::PANEL)
+                        .inner_margin(Margin::symmetric(24, 18))
+                };
+                frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if !side_logo {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                            icons::logo(ui.painter(), r);
+                            ui.label(RichText::new(s::APP_TITLE).font(bold_font(19.0)));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(env!("CARGO_PKG_VERSION"))
+                                            .size(12.0)
+                                            .color(theme::TEXT_FAINT),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(about_text(view));
+                            });
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                    }
+                    add(ui);
+                });
                 let actual = ui.min_rect().bottom() - top;
                 if (actual - h).abs() > 0.5 {
                     ui.data_mut(|d| d.insert_temp(id, actual));
                     ui.ctx().request_repaint();
                 }
-                ui.add_space(4.0);
+                ui.add_space(2.0);
             });
     });
-}
-
-fn welcome_cover(ui: &egui::Ui, texture: egui::TextureId, view: &View, cover: Rect) {
-    let height = cover.height();
-    let p = ui.painter();
-    p.rect_filled(cover, 22.0, Color32::from_rgb(1, 1, 6));
-    let sleeve = Rect::from_min_max(cover.min, cover.right_bottom() - vec2(0.0, height * 0.08));
-    vinyl_art(ui, texture, sleeve, 22);
-    p.rect_stroke(
-        cover,
-        22.0,
-        Stroke::new(1.0, Color32::from_white_alpha(22)),
-        StrokeKind::Inside,
-    );
-    let pad = (cover.width() * 0.075).min(36.0);
-    let mark = Rect::from_min_size(cover.min + vec2(pad, pad), vec2(34.0, 34.0));
-    icons::logo(p, mark);
-    p.text(
-        mark.right_center() + vec2(12.0, 0.0),
-        Align2::LEFT_CENTER,
-        s::APP_TITLE,
-        bold_font(23.0),
-        theme::TEXT,
-    );
-    let size = (height * 0.055).min(40.0);
-    let base = cover.left_bottom() + vec2(pad, -pad);
-    let version = one_line(
-        ui,
-        &about_text(view),
-        font(11.0),
-        theme::TEXT_FAINT,
-        cover.width() - 2.0 * pad,
-    );
-    p.galley(
-        base - vec2(0.0, version.size().y),
-        version,
-        theme::TEXT_FAINT,
-    );
-    p.text(
-        base - vec2(0.0, 25.0),
-        Align2::LEFT_BOTTOM,
-        s::TAGLINE_SECOND,
-        bold_font(size),
-        theme::ACCENT,
-    );
-    p.text(
-        base - vec2(0.0, 25.0 + size * 1.12),
-        Align2::LEFT_BOTTOM,
-        s::TAGLINE_FIRST,
-        bold_font(size),
-        theme::TEXT,
-    );
 }
 
 fn field(
@@ -4251,8 +4207,6 @@ mod tests {
             s::APP_TITLE,
             s::CONNECT_HEADING,
             s::PASSWORD_HINT,
-            s::TAGLINE_FIRST,
-            s::TAGLINE_SECOND,
             s::RECENT_ROOMS,
             s::PLAY_THIS,
             s::SEARCH,

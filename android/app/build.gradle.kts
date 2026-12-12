@@ -28,8 +28,8 @@ android {
         applicationId = "rs.synctube"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.10.1"
+        versionCode = 13
+        versionName = "0.10.2"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${serverUrl.replace("\"", "")}\"")
     }
 
