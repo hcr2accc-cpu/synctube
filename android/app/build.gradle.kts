@@ -28,7 +28,7 @@ android {
         applicationId = "rs.synctube"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
+        versionCode = 12
         versionName = "0.10.1"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${serverUrl.replace("\"", "")}\"")
     }
@@ -49,7 +49,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // CI signs the unsigned APK in a separate step. Never ship a temporary debug key.
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

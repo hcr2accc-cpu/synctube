@@ -6,3 +6,6 @@ local.properties
 keystore.properties
 .idea/
 *.iml
+
+/synctube.apk
+/synctube.apk.idsig

@@ -1,4 +1,4 @@
-# Builds Windows and Linux clients for a version tag (e.g. v0.1) and
+# Builds Windows, Linux and Android clients for a version tag (e.g. v0.1) and
 # publishes them together as one GitHub release with that name.
 name: Release
 
@@ -80,12 +80,17 @@ jobs:
       - name: Build release APK
         working-directory: android
         run: bash ./gradlew --no-daemon assembleRelease
-      - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk synctube.apk
+      - name: Sign APK and verify the SyncTube certificate
+        working-directory: android
+        env:
+          SYNCTUBE_ANDROID_KEYSTORE: ${{ secrets.SYNCTUBE_ANDROID_KEYSTORE }}
+          SYNCTUBE_ANDROID_PASSWORD: ${{ secrets.SYNCTUBE_ANDROID_PASSWORD }}
+        run: bash ./sign-release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: android
-          path: synctube.apk
+          path: android/synctube.apk
+          if-no-files-found: error
 
   publish:
     needs: [windows, linux, android]

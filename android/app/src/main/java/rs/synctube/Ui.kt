@@ -293,7 +293,7 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
         engine.connect(u, r, password, n)
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             Modifier
                 .widthIn(max = 500.dp)
@@ -309,16 +309,7 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
                 Spacer(Modifier.weight(1f))
                 SettingsButton(s.ytSignedIn) { showSettings = true }
             }
-            if (LocalConfiguration.current.screenHeightDp >= 740) {
-                Spacer(Modifier.height(8.dp))
-                Image(
-                    painterResource(R.drawable.vinyl), contentDescription = null,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1.6f).clip(CardShape)
-                        .border(1.dp, Pal.BORDER, CardShape),
-                    contentScale = ContentScale.Crop,
-                )
-            }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (LocalConfiguration.current.screenHeightDp >= 740) 32.dp else 16.dp))
             Text(
                 S.CONNECT_HEADING, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT,
                 letterSpacing = (-0.5).sp, modifier = Modifier.fillMaxWidth(),
@@ -432,23 +423,24 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
 
 /** "New version" bar above the connect form: one tap downloads it and opens the installer. */
 @Composable
-private fun UpdateBar() {
+private fun UpdateBar(manual: Boolean = false) {
     val updater = (LocalContext.current.applicationContext as? App)
         ?.takeIf { runCatching { it.updater }.isSuccess }?.updater ?: return
     val phase by updater.phase.collectAsState()
     val uri = LocalUriHandler.current
     @Composable
-    fun row(text: String, button: (() -> Unit)?) {
+    fun row(text: String, label: String = S.UPDATE_BUTTON, button: (() -> Unit)?) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text, color = Pal.TEXT, fontSize = 14.sp, modifier = Modifier.weight(1f))
             if (button != null) {
                 Spacer(Modifier.width(10.dp))
-                Button(onClick = button, shape = RoundedCornerShape(12.dp)) { Text(S.UPDATE_BUTTON) }
+                Button(onClick = button, shape = RoundedCornerShape(12.dp)) { Text(label) }
             }
         }
     }
     when (val p = phase) {
-        UpdatePhase.Checking, UpdatePhase.UpToDate -> return
+        UpdatePhase.Checking -> if (manual) row(S.UPDATE_CHECKING, button = null) else return
+        UpdatePhase.UpToDate -> if (manual) row(S.UPDATE_CURRENT, S.UPDATE_CHECK, updater::check) else return
         is UpdatePhase.Available -> row(S.updateAvailable(p.update.tag)) { updater.install(p.update) }
         is UpdatePhase.NeedsPermission -> row(S.UPDATE_PERMISSION) { updater.install(p.update) }
         is UpdatePhase.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -461,7 +453,10 @@ private fun UpdateBar() {
             }
         }
         is UpdatePhase.Failed -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(S.updateFailed(p.message), color = Pal.BAD, fontSize = 14.sp)
+            Text(p.message, color = Pal.BAD, fontSize = 14.sp)
+            TextButton(onClick = { if (p.update == null) updater.check() else updater.install(p.update) }) {
+                Text(S.UPDATE_RETRY)
+            }
             Text(
                 S.UPDATE_MANUAL,
                 color = Pal.ACCENT,
@@ -1561,6 +1556,9 @@ internal fun SettingsDialog(engine: Engine, s: UiState, onClose: () -> Unit) {
                     valueRange = -300f..300f,
                 )
                 Text(S.AUDIO_OFFSET_EXPLAIN, color = Pal.TEXT_DIM, fontSize = 13.sp)
+                HorizontalDivider(color = Pal.BORDER, modifier = Modifier.padding(vertical = 8.dp))
+                Text("${S.APP_TITLE} ${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.SemiBold, color = Pal.TEXT)
+                UpdateBar(manual = true)
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("OK") } },

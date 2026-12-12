@@ -138,7 +138,16 @@ Type `add <url>`, `play`, `pause`, `next`, `seek 30`, `status`, `login` (checks 
 ## Releasing
 
 1. Bump `version` under `[workspace.package]` in `Cargo.toml` and build once, so `Cargo.lock` follows (CI builds with `--locked`).
-2. Write `.github/release-notes/vX.Y.Z.md` (Serbian, for the people who use the app).
-3. Commit, tag `vX.Y.Z` (or `vX.Y`), and push the branch and the tag. The `Release` workflow builds Windows and Linux and publishes the release with `synctube.exe` and `synctube-linux-x86_64.tar.gz`.
+2. Set Android `versionName` to the same version and increase `versionCode` in `android/app/build.gradle.kts`.
+3. Write `.github/release-notes/vX.Y.Z.md` (Serbian, for the people who use the app).
+4. Commit, tag `vX.Y.Z` (or `vX.Y`), and push the branch and the tag. The `Release` workflow publishes `synctube.exe`, `synctube-linux-x86_64.tar.gz` and `synctube.apk` together.
 
 Running clients find the new release through the GitHub API and offer **Ažuriraj**.
+
+### Android signing
+
+The replacement v0.10.1 APK (versionCode 12) and subsequent GitHub releases use a persistent certificate. Keep an encrypted backup of the original PKCS12 keystore and its password outside the repository. Replacing the key breaks upgrades for existing installs.
+
+The release workflow builds an unsigned APK, then runs `android/sign-release.sh` using the repository secrets `SYNCTUBE_ANDROID_KEYSTORE` (base64 of the original keystore with alias `synctube`) and `SYNCTUBE_ANDROID_PASSWORD`. The script verifies the APK against the pinned public certificate before upload. If a secret is missing, restore it from the original backup.
+
+For local development use `assembleDebug`. A local `assembleRelease` produces an unsigned APK unless you provide `android/keystore.properties`. Never distribute debug builds as updates.
