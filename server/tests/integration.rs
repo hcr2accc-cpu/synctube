@@ -1119,3 +1119,55 @@ async fn radio_vibe_remembers_what_was_played() {
         assert!(avoid.contains(&id.to_string()));
     }
 }
+
+#[tokio::test]
+async fn solo_member_gets_zero_lead_time() {
+    let mut cfg = fast_cfg();
+    cfg.start_lead_ms = 500;
+    cfg.resume_lead_ms = 400;
+    let (url, _) = start(cfg).await;
+    let mut a = Client::join(&url, "solo_room", "Ana", None).await.unwrap();
+    a.add(
+        "https://youtu.be/aaaaaaaaaaa",
+        vec![track("aaaaaaaaaaa", Some(60_000))],
+    )
+    .await;
+    let loading = a.wait_state("loading", |s| s.waiting_for_ready).await;
+    let before = server::now_ms();
+    a.send(ClientMsg::Ready {
+        version: loading.playback.version,
+    })
+    .await;
+    let playing = a
+        .wait_state("playing", |s| s.playback.status == PlayStatus::Playing)
+        .await;
+    let after = server::now_ms();
+    // Alone in room: anchor_server_ms is immediate (no 500 ms sync lead).
+    assert!(
+        playing.playback.anchor_server_ms <= after + 50
+            && playing.playback.anchor_server_ms >= before,
+        "solo start should have 0ms lead: anchor={} before={} after={}",
+        playing.playback.anchor_server_ms,
+        before,
+        after
+    );
+
+    // Pause and resume also uses 0ms lead when solo.
+    a.send(ClientMsg::Pause).await;
+    a.wait_state("paused", |s| s.playback.status == PlayStatus::Paused)
+        .await;
+    let before = server::now_ms();
+    a.send(ClientMsg::Play).await;
+    let resumed = a
+        .wait_state("resumed", |s| s.playback.status == PlayStatus::Playing)
+        .await;
+    let after = server::now_ms();
+    assert!(
+        resumed.playback.anchor_server_ms <= after + 50
+            && resumed.playback.anchor_server_ms >= before,
+        "solo resume should have 0ms lead: anchor={} before={} after={}",
+        resumed.playback.anchor_server_ms,
+        before,
+        after
+    );
+}

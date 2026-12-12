@@ -29,7 +29,30 @@ import org.schabi.newpipe.extractor.stream.StreamType
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-data class StreamUrl(val url: String, val durationMs: Long?)
+data class AudioQuality(
+    val formatId: String,
+    val codec: String,
+    val abrKbps: Int?,
+    val premium: Boolean,
+) {
+    fun label(): String = if (premium) {
+        if (abrKbps != null) "Premium · $abrKbps kbps" else "Premium · 256 kbps"
+    } else {
+        val name = when {
+            codec.startsWith("opus", ignoreCase = true) -> "Opus"
+            codec.startsWith("mp4a", ignoreCase = true) -> "AAC"
+            codec.isEmpty() -> "Audio"
+            else -> codec
+        }
+        if (abrKbps != null) "$name · $abrKbps kbps" else name
+    }
+}
+
+data class StreamUrl(
+    val url: String,
+    val durationMs: Long?,
+    val quality: AudioQuality? = null,
+)
 
 data class SearchHit(
     val youtubeId: String?,
@@ -45,11 +68,27 @@ class Resolver(private val http: OkHttpClient) {
     private class Cached(val v: StreamUrl, val at: Long)
     private val streams = ConcurrentHashMap<String, Cached>()
     private val titles = ConcurrentHashMap<String, TrackInfo>()
+    private val authClient = YouTubeAuthClient(http)
     /** Background prefetches run one at a time so they don't slow down the current song. */
     private val background = Semaphore(1)
 
+    @Volatile
+    private var credentials: YouTubeCredentials? = null
+
     init {
         initNewPipe(http)
+    }
+
+    fun setCredentials(creds: YouTubeCredentials?) {
+        credentials = creds
+        streams.clear()
+    }
+
+    fun currentCredentials(): YouTubeCredentials? = credentials
+
+    suspend fun checkLogin(): Result<AuthCheckResult> = withContext(Dispatchers.IO) {
+        val creds = credentials ?: return@withContext Result.failure(IllegalStateException(S.LOGIN_NOT_SIGNED_IN))
+        authClient.checkLogin(creds)
     }
 
     fun invalidate(id: String) {
@@ -72,11 +111,31 @@ class Resolver(private val http: OkHttpClient) {
     }
 
     private fun fetch(id: String): StreamUrl {
+        // When signed in, try authenticated Innertube first (unlocks 18+ and Premium 256 kbps).
+        credentials?.let { creds ->
+            val authStream = authClient.fetchStream(id, creds)
+            if (authStream != null) {
+                streams[id] = Cached(authStream, System.currentTimeMillis())
+                return authStream
+            }
+        }
         val info = StreamInfo.getInfo(ServiceList.YouTube, YouTubeUrl.watchUrl(id))
         val durationMs = info.duration.takeIf { it > 0 }?.times(1000)
         titles[id] = TrackInfo(id, info.name ?: id, durationMs)
         val best = pickAudio(info.audioStreams) ?: throw IllegalStateException("no audio stream")
-        val s = StreamUrl(best.content, durationMs)
+        val kbps = (if (best.averageBitrate > 0) best.averageBitrate else best.bitrate).takeIf { it > 0 }
+        val codec = when (best.format) {
+            MediaFormat.WEBMA_OPUS -> "opus"
+            MediaFormat.M4A -> "mp4a"
+            else -> best.format?.name?.lowercase() ?: ""
+        }
+        val quality = AudioQuality(
+            formatId = best.itag.toString(),
+            codec = codec,
+            abrKbps = kbps,
+            premium = best.itag == 141 || best.itag == 774,
+        )
+        val s = StreamUrl(best.content, durationMs, quality)
         streams[id] = Cached(s, System.currentTimeMillis())
         return s
     }

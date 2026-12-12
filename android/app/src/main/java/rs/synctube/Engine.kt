@@ -76,9 +76,17 @@ data class LibraryView(
 
 data class ToastMsg(val id: Long, val text: String, val error: Boolean)
 
+sealed class LoginCheck {
+    data object Unknown : LoginCheck()
+    data object Checking : LoginCheck()
+    data class Ok(val accountName: String?, val premium: Boolean?) : LoginCheck()
+    data class Failed(val reason: String) : LoginCheck()
+}
+
 data class UiState(
     val conn: ConnState = ConnState.Idle,
     val joined: Boolean = false,
+    val solo: Boolean = false,
     val room: RoomState? = null,
     val members: List<Member> = emptyList(),
     val me: Member? = null,
@@ -86,6 +94,7 @@ data class UiState(
     val clockSynced: Boolean = false,
     val phase: Phase = Phase.Idle,
     val driftMs: Long? = null,
+    val audioQuality: AudioQuality? = null,
     val pendingAdds: List<PendingAdd> = emptyList(),
     val search: SearchView = SearchView(),
     val library: LibraryView = LibraryView(),
@@ -97,8 +106,12 @@ data class UiState(
     val lowLatency: Boolean = false,
     val audioOffsetMs: Int = 0,
     val normalize: Boolean = true,
+    val ytSignedIn: Boolean = false,
+    val ytAccountName: String? = null,
+    val loginCheck: LoginCheck = LoginCheck.Unknown,
 ) {
     val isPlaying: Boolean get() = room?.playback?.status == PlayStatus.Playing
+    val isSolo: Boolean get() = solo || (joined && members.size == 1)
 }
 
 class Engine(
@@ -128,8 +141,18 @@ class Engine(
     /** Called after every state change (the media session listens). */
     val listeners = ArrayList<() -> Unit>()
 
-    val resolver = Resolver(http)
+    val resolver = Resolver(http).apply {
+        setCredentials(prefs.loadYouTubeCredentials())
+    }
     private val clock = Clock().apply { lowLatency = prefs.lowLatency }
+    private var ytSignedIn = resolver.currentCredentials() != null
+    private var ytAccountName: String? = prefs.ytAccountName.takeIf { it.isNotBlank() }
+    private var loginCheck: LoginCheck = if (ytSignedIn && prefs.ytPremium) {
+        LoginCheck.Ok(ytAccountName, true)
+    } else {
+        LoginCheck.Unknown
+    }
+    private var loginCheckSeq = 0L
     private var lowLatency = prefs.lowLatency
     private var audioOffsetMs = prefs.audioOffsetMs
     private var normalize = prefs.normalize
@@ -152,6 +175,7 @@ class Engine(
         var speed: Double = 1.0,
         var reresolved: Boolean = false,
         var resolveRetried: Boolean = false,
+        var audioQuality: AudioQuality? = null,
     )
 
     private class AddJob(
@@ -195,6 +219,9 @@ class Engine(
 
     private var conn: ConnState = ConnState.Idle
     private var joined = false
+    private var solo = false
+    private var soloRadioFor: String? = null
+    private var soloRadioSeq = 1_000_000L
     private var members = emptyList<Member>()
     private var me: Member? = null
     private var driftMs: Long? = null
@@ -203,8 +230,11 @@ class Engine(
     private var toastSeq = 0L
     private var volume = prefs.volume
 
-    /** In a room (or trying to get in). */
-    val inRoom: Boolean get() = net != null
+    /** In a room (or trying to get in), or in offline solo mode. */
+    val inRoom: Boolean get() = net != null || solo
+
+    /** True when listening alone: offline solo or sole member in a room. */
+    private val isSolo: Boolean get() = solo || (joined && members.size == 1)
 
     // ----- public commands (main thread) ---------------------------------------
 
@@ -223,6 +253,28 @@ class Engine(
         publish()
     }
 
+    /** Enters offline local solo mode immediately (no server, no sync). */
+    fun startSolo() {
+        net?.close()
+        net = null
+        resetSession()
+        solo = true
+        joined = true
+        conn = ConnState.Connected
+        room = RoomState(
+            name = S.SOLO_ROOM_NAME,
+            queue = emptyList(),
+            playback = PlaybackState(),
+            revision = 1,
+            waitingForReady = false,
+            radio = false,
+        )
+        ensurePlayer()
+        acquireLocks()
+        requestFocus()
+        publish()
+    }
+
     fun leave() {
         net?.close()
         net = null
@@ -232,22 +284,89 @@ class Engine(
         publish()
     }
 
-    fun togglePlay() = user {
-        val r = room
-        if (r?.playback?.status == PlayStatus.Playing || r?.waitingForReady == true) send(ClientMsg.Pause) else send(ClientMsg.Play)
+    fun setYouTubeLogin(creds: YouTubeCredentials) {
+        prefs.saveYouTubeCredentials(creds)
+        resolver.setCredentials(creds)
+        ytSignedIn = true
+        ytAccountName = creds.accountName ?: ytAccountName
+        measureFailed.clear()
+        toast(S.LOGIN_SIGNED_IN_TOAST, false)
+        checkYouTubeLogin()
+        publish()
     }
 
-    fun play() = user { send(ClientMsg.Play) }
-    fun pause() = user { send(ClientMsg.Pause) }
+    fun checkYouTubeLogin() {
+        if (!ytSignedIn) {
+            loginCheck = LoginCheck.Failed(S.LOGIN_NOT_SIGNED_IN)
+            publish()
+            return
+        }
+        val seq = ++loginCheckSeq
+        loginCheck = LoginCheck.Checking
+        publish()
+        scope.launch {
+            val res = resolver.checkLogin()
+            if (seq != loginCheckSeq) return@launch
+            res.fold(
+                { r ->
+                    if (!r.accountName.isNullOrBlank()) {
+                        ytAccountName = r.accountName
+                        prefs.ytAccountName = r.accountName
+                    }
+                    if (r.premium != null) prefs.ytPremium = r.premium
+                    loginCheck = LoginCheck.Ok(ytAccountName, r.premium)
+                },
+                { e ->
+                    loginCheck = LoginCheck.Failed(e.message ?: S.LOGIN_CHECK_FAILED)
+                },
+            )
+            publish()
+        }
+    }
+
+    fun clearYouTubeLogin() {
+        loginCheckSeq++
+        prefs.clearYouTubeLogin()
+        resolver.setCredentials(null)
+        ytSignedIn = false
+        ytAccountName = null
+        loginCheck = LoginCheck.Unknown
+        runCatching {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+            android.webkit.CookieManager.getInstance().flush()
+        }
+        toast(S.LOGIN_SIGNED_OUT_TOAST, false)
+        publish()
+    }
+
+    fun togglePlay() = user {
+        val r = room
+        if (solo) {
+            if (r?.playback?.status == PlayStatus.Playing) soloPause() else soloPlay()
+        } else if (r?.playback?.status == PlayStatus.Playing || r?.waitingForReady == true) {
+            send(ClientMsg.Pause)
+        } else {
+            send(ClientMsg.Play)
+        }
+    }
+
+    fun play() = user { if (solo) soloPlay() else send(ClientMsg.Play) }
+    fun pause() = user { if (solo) soloPause() else send(ClientMsg.Pause) }
     fun next() = user {
         countSkip()
-        send(ClientMsg.Next(room?.playback?.version))
+        if (solo) soloAdvance() else send(ClientMsg.Next(room?.playback?.version))
     }
-    fun previous() = user { send(ClientMsg.Previous(room?.playback?.version)) }
-    fun seek(ms: Long) = user { send(ClientMsg.Seek(ms.coerceAtLeast(0))) }
-    fun playTrack(id: String) = user { send(ClientMsg.PlayTrack(id)) }
-    fun remove(id: String) = user { send(ClientMsg.Remove(id)) }
-    fun move(id: String, newIndex: Int) = user { send(ClientMsg.Move(id, newIndex.coerceAtLeast(0))) }
+    fun previous() = user { if (solo) soloPrevious() else send(ClientMsg.Previous(room?.playback?.version)) }
+    fun seek(ms: Long) = user {
+        val target = ms.coerceAtLeast(0)
+        if (solo) soloSeek(target) else send(ClientMsg.Seek(target))
+    }
+    fun playTrack(id: String) = user { if (solo) soloPlayTrack(id) else send(ClientMsg.PlayTrack(id)) }
+    fun remove(id: String) = user { if (solo) soloRemove(id) else send(ClientMsg.Remove(id)) }
+    fun move(id: String, newIndex: Int) = user {
+        val target = newIndex.coerceAtLeast(0)
+        if (solo) soloMove(id, target) else send(ClientMsg.Move(id, target))
+    }
 
     /** Moves a song right after the current one. */
     fun playNext(id: String) = user {
@@ -256,7 +375,9 @@ class Engine(
         if (idx < 0) return@user
         val target = (r.playback.trackIndex ?: -1) + 1
         val newIndex = if (idx < target) target - 1 else target
-        if (newIndex != idx) send(ClientMsg.Move(id, newIndex))
+        if (newIndex != idx) {
+            if (solo) soloMove(id, newIndex) else send(ClientMsg.Move(id, newIndex))
+        }
     }
 
     /** A link is added; anything else is searched for. */
@@ -265,8 +386,12 @@ class Engine(
         if (t.isEmpty()) return@user
         val ref = YouTubeUrl.parse(t)
         if (ref != null) {
-            val url = startAddJob(ref, null)
-            send(ClientMsg.Add(url))
+            if (solo) {
+                startAddJob(ref, nextAddId + 1)
+            } else {
+                val url = startAddJob(ref, null)
+                send(ClientMsg.Add(url))
+            }
             search = SearchView().also { searchSeq++ }
         } else if (t.contains("://") || t.startsWith("www.")) {
             toast(S.NOT_YOUTUBE, true)
@@ -279,8 +404,12 @@ class Engine(
 
     fun addHit(h: SearchHit) = user {
         val ref = h.youtubeId?.let { YoutubeRef.Video(it) } ?: h.playlistId?.let { YoutubeRef.Playlist(it) } ?: return@user
-        val url = startAddJob(ref, null)
-        send(ClientMsg.Add(url))
+        if (solo) {
+            startAddJob(ref, nextAddId + 1)
+        } else {
+            val url = startAddJob(ref, null)
+            send(ClientMsg.Add(url))
+        }
     }
 
     fun clearSearch() = user {
@@ -288,11 +417,19 @@ class Engine(
         search = SearchView()
     }
 
-    fun shuffleUpcoming() = user { startShuffle() }
-    fun clearQueue() = user { startClear() }
+    fun shuffleUpcoming() = user { if (solo) soloShuffle() else startShuffle() }
+    fun clearQueue() = user { if (solo) soloClear() else startClear() }
 
-    /** Room radio, for everyone in the room. */
-    fun setRadio(on: Boolean) = user { send(ClientMsg.SetRadio(on)) }
+    /** Room radio, for everyone in the room (or locally in solo mode). */
+    fun setRadio(on: Boolean) = user {
+        if (solo) {
+            room = room?.let { it.copy(radio = on, revision = it.revision + 1) }
+            soloRadioFor = null
+            if (on) soloMaybeFillRadio()
+        } else {
+            send(ClientMsg.SetRadio(on))
+        }
+    }
 
     fun setVolume(v: Int) {
         volume = v.coerceIn(0, 100)
@@ -330,14 +467,22 @@ class Engine(
     }
 
     fun addSong(youtubeId: String) = user {
-        send(ClientMsg.Add(startAddJob(YoutubeRef.Video(youtubeId), null)))
+        if (solo) {
+            startAddJob(YoutubeRef.Video(youtubeId), nextAddId + 1)
+        } else {
+            send(ClientMsg.Add(startAddJob(YoutubeRef.Video(youtubeId), null)))
+        }
     }
 
     /** Adds a whole playlist of the user to the room's queue. */
     fun queuePlaylist(id: String) = user {
         val p = library.get(id) ?: return@user
-        bulk += Library.batches(p.tracks)
-        sendBatch()
+        if (solo) {
+            soloAddTracks(p.tracks.map { TrackInfo(it.youtubeId, it.title, it.durationMs) }, fromRadio = false)
+        } else {
+            bulk += Library.batches(p.tracks)
+            sendBatch()
+        }
     }
 
     /** Saves songs to one of the user's playlists. */
@@ -402,6 +547,15 @@ class Engine(
     fun positionMs(): Long? {
         val r = room ?: return null
         val t = r.currentTrack() ?: return null
+        if (solo) {
+            val ph = phase()
+            if (ph == Phase.Resolving || ph == Phase.Buffering || ph == Phase.Waiting) {
+                return r.playback.anchorPositionMs
+            }
+            if (ph == Phase.Playing) {
+                player?.position()?.first?.let { return it.coerceIn(0, t.durationMs ?: Long.MAX_VALUE) }
+            }
+        }
         return Sync.expectedPositionClamped(r.playback, serverNow(), t.durationMs)
     }
 
@@ -424,6 +578,7 @@ class Engine(
         _state.value = UiState(
             conn = conn,
             joined = joined,
+            solo = solo,
             room = room,
             members = members,
             me = me,
@@ -431,6 +586,7 @@ class Engine(
             clockSynced = clock.synced,
             phase = phase(),
             driftMs = driftMs,
+            audioQuality = cur?.audioQuality,
             lowLatency = lowLatency,
             audioOffsetMs = audioOffsetMs,
             normalize = normalize,
@@ -442,6 +598,9 @@ class Engine(
             shuffleLeft = shuffle?.let { it.order.size - it.done },
             clearLeft = clear?.let { it.ids.size - it.done },
             focusLost = inRoom && !focusHeld,
+            ytSignedIn = ytSignedIn,
+            ytAccountName = ytAccountName,
+            loginCheck = loginCheck,
         )
         schedulePaced()
         listeners.forEach { it() }
@@ -464,7 +623,7 @@ class Engine(
 
     /** Tells the room how this player is doing, when that changes. */
     private fun reportStatus() {
-        if (!statusOk || !joined) return
+        if (solo || !statusOk || !joined) return
         val ph = phase()
         val drift = if (ph == Phase.Playing) driftMs?.coerceIn(-10_000, 10_000)?.toInt() else null
         val nowSync = MemberSync(
@@ -495,6 +654,8 @@ class Engine(
     }
 
     private fun resetSession() {
+        solo = false
+        soloRadioFor = null
         room = null
         joined = false
         members = emptyList()
@@ -507,6 +668,252 @@ class Engine(
         pingJob?.cancel()
         pingJob = null
         unload()
+    }
+
+    // ----- offline solo mode helpers --------------------------------------------
+
+    private fun soloStartTrack(idx: Int) {
+        val r = room ?: return
+        if (idx !in r.queue.indices) return
+        room = r.copy(
+            playback = PlaybackState(
+                trackIndex = idx,
+                status = PlayStatus.Playing,
+                anchorServerMs = Clock.localMs(),
+                anchorPositionMs = 0L,
+                version = r.playback.version + 1,
+            ),
+            revision = r.revision + 1,
+        )
+        reconcile()
+        soloMaybeFillRadio()
+    }
+
+    private fun soloPlay() {
+        val r = room ?: return
+        when (r.playback.status) {
+            PlayStatus.Paused -> if (r.playback.trackIndex != null) {
+                room = r.copy(
+                    playback = r.playback.copy(
+                        status = PlayStatus.Playing,
+                        anchorServerMs = Clock.localMs(),
+                        version = r.playback.version + 1,
+                    ),
+                    revision = r.revision + 1,
+                )
+                reconcile()
+            }
+            PlayStatus.Stopped -> if (r.queue.isNotEmpty()) soloStartTrack(0)
+            PlayStatus.Playing -> {}
+        }
+    }
+
+    private fun soloPause() {
+        val r = room ?: return
+        if (r.playback.status != PlayStatus.Playing) return
+        val dur = r.currentTrack()?.durationMs
+        val pos = player?.position()?.first ?: Sync.expectedPositionClamped(r.playback, Clock.localMs(), dur)
+        room = r.copy(
+            playback = r.playback.copy(
+                status = PlayStatus.Paused,
+                anchorPositionMs = pos,
+                anchorServerMs = Clock.localMs(),
+                version = r.playback.version + 1,
+            ),
+            revision = r.revision + 1,
+        )
+        reconcile()
+    }
+
+    private fun soloSeek(positionMs: Long) {
+        val r = room ?: return
+        val track = r.currentTrack() ?: return
+        val pos = track.durationMs?.let { positionMs.coerceIn(0, it) } ?: positionMs.coerceAtLeast(0)
+        val nextVer = r.playback.version + 1
+        room = r.copy(
+            playback = r.playback.copy(
+                anchorPositionMs = pos,
+                anchorServerMs = Clock.localMs(),
+                version = nextVer,
+            ),
+            revision = r.revision + 1,
+        )
+        if (cur?.phase == CurPhase.Active) {
+            appliedVersion = nextVer
+            localSeek(pos)
+        } else {
+            reconcile()
+        }
+    }
+
+    private fun soloAdvance() {
+        val r = room ?: return
+        val next = r.playback.trackIndex?.let { i -> if (i + 1 < r.queue.size) i + 1 else null }
+        if (next != null) {
+            soloStartTrack(next)
+        } else {
+            room = r.copy(
+                playback = PlaybackState(
+                    trackIndex = null,
+                    status = PlayStatus.Stopped,
+                    anchorServerMs = Clock.localMs(),
+                    anchorPositionMs = 0L,
+                    version = r.playback.version + 1,
+                ),
+                revision = r.revision + 1,
+            )
+            reconcile()
+            soloMaybeFillRadio()
+        }
+    }
+
+    private fun soloPrevious() {
+        val r = room ?: return
+        val pos = player?.position()?.first ?: 0L
+        val target = when (val i = r.playback.trackIndex) {
+            null -> if (r.queue.isNotEmpty()) r.queue.lastIndex else return
+            else -> if (pos > 3000 || i == 0) i else i - 1
+        }
+        if (r.playback.trackIndex == target) {
+            soloSeek(0)
+            if (r.playback.status != PlayStatus.Playing) soloPlay()
+        } else {
+            soloStartTrack(target)
+        }
+    }
+
+    private fun soloPlayTrack(trackId: String) {
+        val idx = room?.queue?.indexOfFirst { it.id == trackId }?.takeIf { it >= 0 } ?: return
+        soloStartTrack(idx)
+    }
+
+    private fun soloRemove(trackId: String) {
+        val r = room ?: return
+        val idx = r.queue.indexOfFirst { it.id == trackId }.takeIf { it >= 0 } ?: return
+        val newQueue = r.queue.toMutableList().apply { removeAt(idx) }
+        val curIdx = r.playback.trackIndex
+        when {
+            curIdx != null && idx < curIdx -> {
+                room = r.copy(
+                    queue = newQueue,
+                    playback = r.playback.copy(trackIndex = curIdx - 1),
+                    revision = r.revision + 1,
+                )
+            }
+            curIdx != null && idx == curIdx -> {
+                room = r.copy(queue = newQueue, revision = r.revision + 1)
+                if (idx < newQueue.size) {
+                    soloStartTrack(idx)
+                } else {
+                    room = room?.copy(
+                        playback = PlaybackState(
+                            trackIndex = null,
+                            status = PlayStatus.Stopped,
+                            anchorServerMs = Clock.localMs(),
+                            anchorPositionMs = 0L,
+                            version = r.playback.version + 1,
+                        ),
+                        revision = r.revision + 2,
+                    )
+                    reconcile()
+                }
+            }
+            else -> room = r.copy(queue = newQueue, revision = r.revision + 1)
+        }
+    }
+
+    private fun soloMove(trackId: String, newIndex: Int) {
+        val r = room ?: return
+        val idx = r.queue.indexOfFirst { it.id == trackId }.takeIf { it >= 0 } ?: return
+        val target = newIndex.coerceIn(0, r.queue.lastIndex)
+        if (idx == target) return
+        val curId = r.currentTrack()?.id
+        val newQueue = r.queue.toMutableList()
+        val item = newQueue.removeAt(idx)
+        newQueue.add(target, item)
+        val nextIdx = curId?.let { id -> newQueue.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+        room = r.copy(
+            queue = newQueue,
+            playback = r.playback.copy(trackIndex = nextIdx),
+            revision = r.revision + 1,
+        )
+    }
+
+    private fun soloShuffle() {
+        val r = room ?: return
+        val from = r.playback.trackIndex?.let { it + 1 } ?: 0
+        if (r.queue.size - from < 2) return
+        val head = r.queue.take(from)
+        val tail = r.queue.drop(from).shuffled()
+        room = r.copy(queue = head + tail, revision = r.revision + 1)
+        toast(S.SHUFFLED, false)
+    }
+
+    private fun soloClear() {
+        val r = room ?: return
+        if (r.queue.isEmpty()) return
+        room = r.copy(
+            queue = emptyList(),
+            playback = PlaybackState(
+                trackIndex = null,
+                status = PlayStatus.Stopped,
+                anchorServerMs = Clock.localMs(),
+                anchorPositionMs = 0L,
+                version = r.playback.version + 1,
+            ),
+            revision = r.revision + 1,
+        )
+        soloRadioFor = null
+        unload()
+        toast(S.QUEUE_CLEARED, false)
+    }
+
+    private fun soloAddTracks(tracks: List<TrackInfo>, fromRadio: Boolean) {
+        val r = room ?: return
+        val left = (Resolver.MAX_QUEUE - r.queue.size).coerceAtLeast(0)
+        val addedBy = if (fromRadio) "Radio" else ""
+        val added = tracks.take(left).map { t ->
+            Track(
+                id = java.util.UUID.randomUUID().toString(),
+                youtubeId = t.youtubeId,
+                title = t.title,
+                durationMs = t.durationMs,
+                addedBy = addedBy,
+            )
+        }
+        if (added.isEmpty()) return
+        val firstNew = r.queue.size
+        val wasStopped = r.playback.status == PlayStatus.Stopped
+        room = r.copy(queue = r.queue + added, revision = r.revision + 1)
+        if (wasStopped) soloStartTrack(firstNew)
+    }
+
+    private fun soloSetDuration(youtubeId: String, durationMs: Long) {
+        val r = room ?: return
+        var changed = false
+        val updated = r.queue.map { t ->
+            if (t.youtubeId == youtubeId && t.durationMs == null) {
+                changed = true
+                t.copy(durationMs = durationMs)
+            } else t
+        }
+        if (changed) {
+            room = r.copy(queue = updated, revision = r.revision + 1)
+            if (library.learnDurations(updated)) playlistsChanged()
+        }
+    }
+
+    private fun soloMaybeFillRadio() {
+        val r = room ?: return
+        if (!solo || r.radio != true || r.queue.size >= Resolver.MAX_QUEUE) return
+        val last = r.queue.lastOrNull()?.id ?: return
+        val atEnd = r.playback.trackIndex?.let { it + 1 >= r.queue.size } ?: (r.playback.status == PlayStatus.Stopped)
+        if (!atEnd || soloRadioFor == last) return
+        soloRadioFor = last
+        val seeds = r.queue.takeLast(RADIO_VIBE_MIXES).map { it.youtubeId }
+        val avoid = r.queue.map { it.youtubeId }
+        val reqId = ++soloRadioSeq
+        startRadio(ServerMsg.RadioRequest(reqId, seeds, emptyList(), avoid), localSolo = true)
     }
 
     // ----- network --------------------------------------------------------------
@@ -563,7 +970,27 @@ class Engine(
                 if (library.learnDurations(m.roomState.queue)) playlistsChanged()
                 reconcile()
             }
-            is ServerMsg.Members -> members = m.list
+            is ServerMsg.Members -> {
+                val wasSolo = isSolo
+                members = m.list
+                val nowSolo = isSolo
+                if (nowSolo && !wasSolo) {
+                    // Entered auto-solo: stop all sync/drift adjustments.
+                    driftJob?.cancel()
+                    driftJob = null
+                    cancelUnpause()
+                    driftMs = null
+                    setSpeed(1.0)
+                    if (room?.playback?.status == PlayStatus.Playing && cur?.phase == CurPhase.Active && cur?.paused == true) {
+                        unpauseNow()
+                    }
+                } else if (!nowSolo && wasSolo) {
+                    // Someone else joined: resume group sync cleanly.
+                    if (room?.playback?.status == PlayStatus.Playing && cur?.phase == CurPhase.Active) {
+                        alignPlaying()
+                    }
+                }
+            }
             is ServerMsg.Pong -> clock.addSample(m.clientMs, m.serverMs, atLocal)
             is ServerMsg.ResolveRequest -> {
                 val job = adds.firstOrNull { it.url == m.url && it.requestId == null }
@@ -594,7 +1021,7 @@ class Engine(
      * favourites, then blends them with the user's taste (Library.radioRank).
      * Mixes looked up lately come from the cache.
      */
-    private fun startRadio(m: ServerMsg.RadioRequest) {
+    private fun startRadio(m: ServerMsg.RadioRequest, localSolo: Boolean = false) {
         val now = Library.unixNow()
         val vibeServer = m.vibe.isNotEmpty()
         val vibeSeeds: List<Pair<Double, String>> = if (vibeServer) {
@@ -625,7 +1052,17 @@ class Engine(
             val personal = mixes(own) + if (recs.isNotEmpty()) listOf(Mix(1.0, recs)) else emptyList()
             mixesChanged()
             val ranked = library.radioRank(vibe, personal, avoid, Library.unixNow())
-            Log.i(TAG, "radio answer ${m.requestId}: ${vibe.size} mixes, ${personal.size} own, ${ranked.size} songs")
+            Log.i(TAG, "radio answer ${m.requestId} (solo=$localSolo): ${vibe.size} mixes, ${personal.size} own, ${ranked.size} songs")
+            if (localSolo) {
+                if (solo && room?.radio == true) {
+                    soloAddTracks(
+                        ranked.take(RADIO_BATCH).map { (s, _) -> TrackInfo(s.youtubeId, s.title, s.durationMs) },
+                        fromRadio = true,
+                    )
+                    publish()
+                }
+                return@launch
+            }
             if (vibeServer) {
                 send(
                     ClientMsg.RadioCandidates(
@@ -682,7 +1119,11 @@ class Engine(
         adds.remove(j)
         res.fold(
             { tracks ->
-                if (tracks.isEmpty()) toast(S.NOTHING_FOUND, true) else send(ClientMsg.AddResolved(rid, tracks))
+                when {
+                    tracks.isEmpty() -> toast(S.NOTHING_FOUND, true)
+                    solo -> soloAddTracks(tracks, fromRadio = false)
+                    else -> send(ClientMsg.AddResolved(rid, tracks))
+                }
             },
             { toast(S.RESOLVE_FAILED, true) },
         )
@@ -957,14 +1398,18 @@ class Engine(
             is PlayerEvent.Eof -> {
                 val c = cur ?: return
                 if (c.entry != ev.entry || c.phase != CurPhase.Active) return
+                driftJob?.cancel()
+                driftJob = null
+                if (solo) {
+                    soloAdvance()
+                    return
+                }
                 room?.playback?.version?.let { v ->
                     if (endedSent != v) {
                         endedSent = v
                         send(ClientMsg.Ended(v))
                     }
                 }
-                driftJob?.cancel()
-                driftJob = null
             }
             is PlayerEvent.Failed -> {
                 val c = cur ?: return
@@ -988,6 +1433,10 @@ class Engine(
         val title = room?.currentTrack()?.title ?: ""
         toast("${S.SKIPPING_BROKEN} $title", true)
         cur?.phase = CurPhase.Failed
+        if (solo) {
+            soloAdvance()
+            return
+        }
         room?.playback?.version?.let { v ->
             if (endedSent != v) {
                 endedSent = v
@@ -1018,16 +1467,20 @@ class Engine(
             }
             return
         }
+        c.audioQuality = info.quality
         if (c.durationMs == null && info.durationMs != null) {
-            // Track was added without a duration: tell everyone.
+            // Track was added without a duration: tell everyone (or update locally in solo).
             c.durationMs = info.durationMs
-            send(ClientMsg.Duration(c.youtubeId, info.durationMs))
+            if (solo) soloSetDuration(c.youtubeId, info.durationMs)
+            else send(ClientMsg.Duration(c.youtubeId, info.durationMs))
         }
         ensurePlayer()
         val r = room ?: return
         val pb = r.playback
         val nowS = serverNow()
-        var start = if (pb.status == PlayStatus.Playing && nowS >= pb.anchorServerMs) {
+        var start = if (solo) {
+            pb.anchorPositionMs
+        } else if (pb.status == PlayStatus.Playing && nowS >= pb.anchorServerMs) {
             // Late joiner: aim where the timeline will be once loaded.
             pb.positionAt(nowS) + loadCompMs
         } else {
@@ -1131,6 +1584,22 @@ class Engine(
 
     /** Waits (paused) if ahead, unpauses if slightly behind, seeks if far off. */
     private fun alignPlaying() {
+        if (isSolo) {
+            if (solo) {
+                val pb = room?.playback
+                val pos = player?.position()?.first
+                if (pb != null && pos != null && cur?.paused != false &&
+                    abs(pos - pb.anchorPositionMs) > 1500 && alignAttempts == 0
+                ) {
+                    alignAttempts = 1
+                    localSeek(pb.anchorPositionMs)
+                    return
+                }
+            }
+            setSpeed(1.0)
+            unpauseNow()
+            return
+        }
         val r = room ?: return
         val pb = r.playback
         val (pos, atLocal) = player?.position() ?: return
@@ -1191,8 +1660,19 @@ class Engine(
         val playing = room?.playback?.status == PlayStatus.Playing
         val active = cur?.phase == CurPhase.Active
         if (playing && active) {
+            if (solo) {
+                val pos = player?.position()?.first
+                room?.let { r ->
+                    room = r.copy(
+                        playback = r.playback.copy(
+                            anchorPositionMs = pos ?: r.playback.anchorPositionMs,
+                            anchorServerMs = Clock.localMs(),
+                        ),
+                    )
+                }
+            }
             setPaused(false)
-            scheduleDrift()
+            if (!isSolo) scheduleDrift()
         }
     }
 
@@ -1211,6 +1691,7 @@ class Engine(
         (Sync.toServerMs(atLocal, clock.offsetMs) + audioOffsetMs).coerceAtLeast(0)
 
     private fun driftCheck() {
+        if (isSolo) return
         val r = room ?: return
         val pb = r.playback
         val c = cur
@@ -1328,10 +1809,14 @@ class Engine(
             )
             .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener({ change ->
-                // Muted instead of paused, so the song stays in sync.
+                // In group rooms: mute instead of pause so the song stays in sync.
+                // In offline solo mode: pause cleanly on permanent focus loss.
                 when (change) {
                     AudioManager.AUDIOFOCUS_GAIN -> setFocus(true, 1f)
-                    AudioManager.AUDIOFOCUS_LOSS -> setFocus(false, 0f)
+                    AudioManager.AUDIOFOCUS_LOSS -> {
+                        if (solo) soloPause()
+                        setFocus(false, 0f)
+                    }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> setFocus(true, 0f)
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setFocus(true, 0.3f)
                 }

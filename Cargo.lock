@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.9.3"
+version = "0.10.0"
 dependencies = [
  "eframe",
  "embed-resource",
@@ -2541,7 +2541,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.9.3"
+version = "0.10.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "0.9.3"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",

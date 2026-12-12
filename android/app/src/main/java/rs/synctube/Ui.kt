@@ -1,12 +1,22 @@
 // Compose UI: connect screen and room screen.
 package rs.synctube
 
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -51,7 +61,10 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
@@ -59,6 +72,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
@@ -72,7 +86,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,10 +127,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -135,34 +152,103 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-internal val CardShape = RoundedCornerShape(14.dp)
+internal val CardShape = RoundedCornerShape(16.dp)
+
+/** Extracts a vibrant accent colour from a thumbnail bitmap (mirrors desktop `thumbs.rs`). */
+private fun sampleAccent(bmp: Bitmap): Color {
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return Pal.ACCENT
+    var bestScore = -1f
+    var bestR = 0
+    var bestG = 0
+    var bestB = 0
+    val stepX = maxOf(1, w / 20)
+    val stepY = maxOf(1, h / 20)
+    val hsv = FloatArray(3)
+    var y = h / 8
+    while (y < h - h / 8) {
+        var x = w / 8
+        while (x < w - w / 8) {
+            val px = bmp.getPixel(x, y)
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            android.graphics.Color.RGBToHSV(r, g, b, hsv)
+            val sat = hsv[1]
+            val v = hsv[2]
+            if (sat > 0.22f && v in 0.18f..0.95f) {
+                val score = sat * sat * (0.4f + 0.6f * v)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestR = r; bestG = g; bestB = b
+                }
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+    return if (bestScore > 0f) accentFromRgb(bestR, bestG, bestB) else Pal.ACCENT
+}
 
 @Composable
 fun AppRoot(engine: Engine, shared: String?, onSharedTaken: () -> Unit) {
     val s by engine.state.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    val trackId = s.room?.currentTrack()?.youtubeId
+    var targetAccent by remember { mutableStateOf(Pal.ACCENT) }
+    LaunchedEffect(trackId) {
+        if (trackId == null) {
+            targetAccent = Pal.ACCENT
+            return@LaunchedEffect
+        }
+        val color = withContext(Dispatchers.IO) {
+            runCatching {
+                val loader = ImageLoader(ctx)
+                val req = ImageRequest.Builder(ctx)
+                    .data(YouTubeUrl.thumbUrl(trackId))
+                    .size(96, 54)
+                    .allowHardware(false)
+                    .build()
+                val res = loader.execute(req) as? SuccessResult ?: return@runCatching null
+                val bmp = (res.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                sampleAccent(bmp)
+            }.getOrNull()
+        }
+        if (color != null) targetAccent = color
+    }
+    val accent by animateColorAsState(targetAccent, animationSpec = tween(550), label = "accent")
+
     LaunchedEffect(s.joined, shared) {
         if (s.joined && shared != null) {
             engine.submit(shared)
             onSharedTaken()
         }
     }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Pal.BG)
-            .safeDrawingPadding(),
-    ) {
-        if (s.room != null) RoomScreen(engine, s) else ConnectScreen(engine, s)
-        Toasts(
-            engine,
-            s.toasts,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = if (s.room != null) 76.dp else 0.dp),
-        )
+    SyncTubeTheme(accent = accent) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Pal.BG)
+                .safeDrawingPadding(),
+        ) {
+            if (s.room != null) RoomScreen(engine, s) else ConnectScreen(engine, s)
+            Toasts(
+                engine,
+                s.toasts,
+                Modifier.align(Alignment.BottomCenter).padding(bottom = if (s.room != null) 76.dp else 0.dp),
+            )
+        }
     }
 }
 
@@ -177,8 +263,10 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
     var password by rememberSaveable { mutableStateOf(prefs.password) }
     var advanced by rememberSaveable { mutableStateOf(prefs.serverUrl.isBlank()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
     val busy = engine.inRoom
     val focus = LocalFocusManager.current
+    val accent = LocalAccent.current
 
     fun go() {
         focus.clearFocus()
@@ -199,81 +287,145 @@ internal fun ConnectScreen(engine: Engine, s: UiState) {
         engine.connect(u, r, password, n)
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Logo()
-        Spacer(Modifier.height(14.dp))
-        Text(S.APP_TITLE, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT)
-        Text(S.CONNECT_HEADING, color = Pal.TEXT_DIM, fontSize = 15.sp)
-        Spacer(Modifier.height(26.dp))
+    Box(Modifier.fillMaxSize()) {
         Column(
             Modifier
-                .widthIn(max = 480.dp)
-                .fillMaxWidth()
-                .clip(CardShape)
-                .background(Pal.PANEL)
-                .border(1.dp, Pal.BORDER, CardShape)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            UpdateBar()
-            Field(room, { room = it }, S.ROOM, S.ROOM_HINT, enabled = !busy)
-            val recent = prefs.recentRooms.filter { !it.equals(room.trim(), ignoreCase = true) }
-            if (recent.isNotEmpty() && !busy) {
-                RecentRooms(recent) { room = it }
-            }
-            Field(nick, { nick = it }, S.NICKNAME, S.NICK_HINT, enabled = !busy)
-            Field(
-                password, { password = it }, S.PASSWORD, null, enabled = !busy, password = true,
-                ime = ImeAction.Go, onIme = { go() },
-            )
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { advanced = !advanced }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(if (advanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Pal.TEXT_DIM)
-                Text(S.ADVANCED, color = Pal.TEXT_DIM, fontSize = 14.sp)
-            }
-            if (advanced) {
-                Field(server, { server = it }, S.SERVER_URL, S.SERVER_URL_HINT, enabled = !busy, keyboard = KeyboardType.Uri)
-            }
-            Spacer(Modifier.height(2.dp))
-            if (busy) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Pal.ACCENT)
-                    Spacer(Modifier.width(10.dp))
-                    Text(connText(s.conn), color = Pal.TEXT_DIM, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                }
-                OutlinedButton(onClick = { engine.leave() }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                    Text(S.CANCEL)
-                }
-            } else {
-                val shown = error ?: when (val c = s.conn) {
-                    is ConnState.Rejected -> c.reason
-                    is ConnState.Failed -> c.reason
-                    else -> null
-                }
-                if (shown != null) Text(shown, color = Pal.BAD, fontSize = 14.sp)
-                Button(
-                    onClick = { go() },
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
-                    shape = RoundedCornerShape(12.dp),
+            Logo()
+            Spacer(Modifier.height(14.dp))
+            Text(S.APP_TITLE, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT)
+            Text(S.CONNECT_HEADING, color = Pal.TEXT_DIM, fontSize = 15.sp)
+            if (s.ytSignedIn) {
+                Spacer(Modifier.height(8.dp))
+                val isPrem = (s.loginCheck as? LoginCheck.Ok)?.premium == true || prefs.ytPremium
+                val badgeColor = if (isPrem) Pal.WARN else Pal.GOOD
+                val label = if (isPrem) S.LOGIN_OK_PREMIUM else (s.ytAccountName?.let { S.loginAs(it) } ?: S.LOGIN_OK)
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(badgeColor.copy(alpha = 0.14f))
+                        .border(1.dp, badgeColor.copy(alpha = 0.35f), RoundedCornerShape(50))
+                        .clickable { showSettings = true }
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(S.CONNECT, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Dot(badgeColor, 7)
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, color = badgeColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Spacer(Modifier.height(22.dp))
+            Column(
+                Modifier
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .clip(CardShape)
+                    .background(Pal.PANEL)
+                    .border(1.dp, Pal.BORDER, CardShape)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                UpdateBar()
+                Field(room, { room = it }, S.ROOM, S.ROOM_HINT, enabled = !busy)
+                val recent = prefs.recentRooms.filter { !it.equals(room.trim(), ignoreCase = true) }
+                if (recent.isNotEmpty() && !busy) {
+                    RecentRooms(recent) { room = it }
+                }
+                Field(nick, { nick = it }, S.NICKNAME, S.NICK_HINT, enabled = !busy)
+                Field(
+                    password, { password = it }, S.PASSWORD, null, enabled = !busy, password = true,
+                    ime = ImeAction.Go, onIme = { go() },
+                )
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { advanced = !advanced }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(if (advanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Pal.TEXT_DIM)
+                    Text(S.ADVANCED, color = Pal.TEXT_DIM, fontSize = 14.sp)
+                }
+                if (advanced) {
+                    Field(server, { server = it }, S.SERVER_URL, S.SERVER_URL_HINT, enabled = !busy, keyboard = KeyboardType.Uri)
+                }
+                Spacer(Modifier.height(2.dp))
+                if (busy) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = accent)
+                        Spacer(Modifier.width(10.dp))
+                        Text(connText(s.conn), color = Pal.TEXT_DIM, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedButton(onClick = { engine.leave() }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                        Text(S.CANCEL)
+                    }
+                } else {
+                    val shown = error ?: when (val c = s.conn) {
+                        is ConnState.Rejected -> c.reason
+                        is ConnState.Failed -> c.reason
+                        else -> null
+                    }
+                    if (shown != null) Text(shown, color = Pal.BAD, fontSize = 14.sp)
+                    Button(
+                        onClick = { go() },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(S.CONNECT, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HorizontalDivider(Modifier.weight(1f), color = Pal.BORDER)
+                        Text(S.OR_DIVIDER, color = Pal.TEXT_FAINT, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp))
+                        HorizontalDivider(Modifier.weight(1f), color = Pal.BORDER)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            focus.clearFocus()
+                            engine.startSolo()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = accent.copy(alpha = 0.10f),
+                            contentColor = Pal.TEXT,
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                    ) {
+                        Icon(Icons.Rounded.Headphones, null, tint = accent, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(S.SOLO_BUTTON, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            Text(S.ABOUT, color = Pal.TEXT_FAINT, fontSize = 12.sp)
+        }
+        // Top-right Settings button so YouTube Premium login / audio settings work before joining.
+        Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) {
+            IconButton(onClick = { showSettings = true }) {
+                Box {
+                    Icon(Icons.Rounded.Tune, S.SETTINGS, tint = Pal.TEXT_DIM)
+                    if (s.ytSignedIn) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(Pal.GOOD),
+                        )
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
-        Text(S.ABOUT, color = Pal.TEXT_FAINT, fontSize = 12.sp)
     }
+    if (showSettings) SettingsDialog(engine, s) { showSettings = false }
 }
 
 /** "New version" bar above the connect form: one tap downloads it and opens the installer. */
@@ -538,32 +690,55 @@ private fun TopBar(
     onSettings: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val accent = LocalAccent.current
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(room.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Pal.TEXT, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val ok = s.conn is ConnState.Connected
-                Dot(if (ok) Pal.GOOD else Pal.WARN)
-                Spacer(Modifier.width(6.dp))
-                val text = if (ok) {
-                    listOfNotNull(S.CONNECTED, s.rttMs?.let { S.rtt(it) }, if (!s.clockSynced) S.CLOCK_SYNCING else null).joinToString(" · ")
+                if (s.solo) {
+                    Dot(accent)
+                    Spacer(Modifier.width(6.dp))
+                    Text(S.SOLO_SUBTITLE, color = Pal.TEXT_DIM, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 } else {
-                    connText(s.conn)
+                    val ok = s.conn is ConnState.Connected
+                    Dot(if (ok) Pal.GOOD else Pal.WARN)
+                    Spacer(Modifier.width(6.dp))
+                    val text = if (ok) {
+                        listOfNotNull(S.CONNECTED, s.rttMs?.let { S.rtt(it) }, if (!s.clockSynced) S.CLOCK_SYNCING else null).joinToString(" · ")
+                    } else {
+                        connText(s.conn)
+                    }
+                    Text(text, color = Pal.TEXT_DIM, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(text, color = Pal.TEXT_DIM, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Row(
-            Modifier
-                .clip(RoundedCornerShape(50))
-                .background(Pal.CARD)
-                .clickable(onClick = onMembers)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Rounded.Group, S.MEMBERS, tint = Pal.TEXT_DIM, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("${s.members.size}", color = Pal.TEXT, fontSize = 14.sp)
+        if (!s.solo) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Pal.CARD)
+                    .clickable(onClick = onMembers)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Group, S.MEMBERS, tint = Pal.TEXT_DIM, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("${s.members.size}", color = Pal.TEXT, fontSize = 14.sp)
+            }
+        }
+        IconButton(onClick = onSettings) {
+            Box {
+                Icon(Icons.Rounded.Tune, S.SETTINGS, tint = Pal.TEXT_DIM)
+                if (s.ytSignedIn) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .align(Alignment.TopEnd)
+                            .clip(CircleShape)
+                            .background(Pal.GOOD),
+                    )
+                }
+            }
         }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, S.MORE, tint = Pal.TEXT_DIM) }
@@ -612,7 +787,7 @@ private fun Dot(color: Color, size: Int = 8) {
     Box(Modifier.size(size.dp).clip(CircleShape).background(color))
 }
 
-private fun statusOf(s: UiState): Pair<String, Color> {
+private fun statusOf(s: UiState, accent: Color = Pal.ACCENT): Pair<String, Color> {
     val room = s.room
     return when (val p = s.phase) {
         Phase.Idle -> if (room?.playback?.status == PlayStatus.Stopped || room?.currentTrack() == null) {
@@ -620,39 +795,54 @@ private fun statusOf(s: UiState): Pair<String, Color> {
         } else {
             S.IDLE to Pal.TEXT_DIM
         }
-        Phase.Resolving -> S.PHASE_RESOLVING to Pal.ACCENT
-        Phase.Buffering -> S.PHASE_BUFFERING to Pal.ACCENT
-        Phase.Waiting -> if (room?.waitingForReady == true) S.PHASE_WAITING to Pal.WARN else S.PHASE_STARTING to Pal.ACCENT
+        Phase.Resolving -> S.PHASE_RESOLVING to accent
+        Phase.Buffering -> S.PHASE_BUFFERING to accent
+        Phase.Waiting -> if (room?.waitingForReady == true) S.PHASE_WAITING to Pal.WARN else S.PHASE_STARTING to accent
         Phase.Paused -> S.PHASE_PAUSED to Pal.TEXT_DIM
         Phase.Playing -> {
-            val d = s.driftMs
-            when {
-                d != null && abs(d) > Sync.DRIFT_IGNORE_MS -> S.SYNCING to Pal.WARN
-                d != null && s.lowLatency -> S.syncedMs(d) to Pal.GOOD
-                else -> S.SYNCED to Pal.GOOD
+            if (s.solo) {
+                S.SOLO_STATUS to Pal.GOOD
+            } else if (s.isSolo) {
+                S.SOLO_IN_ROOM to Pal.GOOD
+            } else {
+                val d = s.driftMs
+                when {
+                    d != null && abs(d) > Sync.DRIFT_IGNORE_MS -> S.SYNCING to Pal.WARN
+                    d != null && s.lowLatency -> S.syncedMs(d) to Pal.GOOD
+                    else -> S.SYNCED to Pal.GOOD
+                }
             }
         }
         is Phase.Error -> p.message to Pal.BAD
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<String>, lib: LibraryUiState) {
     val track = room.currentTrack()
+    val accent = LocalAccent.current
+    val wash = if (track != null) {
+        Brush.verticalGradient(listOf(accent.copy(alpha = 0.14f), Color.Transparent))
+    } else {
+        Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .clip(CardShape)
             .background(Pal.PANEL)
-            .border(1.dp, Pal.BORDER, CardShape)
+            .background(wash)
+            .border(1.dp, if (track != null) accent.copy(alpha = 0.25f) else Pal.BORDER, CardShape)
             .padding(14.dp),
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Pal.CARD),
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Pal.CARD)
+                .border(1.dp, Pal.BORDER.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (track != null) {
@@ -672,13 +862,40 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
             Text(S.NOTHING_PLAYING_HINT, fontSize = 14.sp, color = Pal.TEXT_DIM)
         } else {
             Text(track.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Pal.TEXT, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (track.addedBy.isNotEmpty()) {
-                    Text("${S.ADDED_BY} ${track.addedBy}", fontSize = 13.sp, color = Pal.TEXT_DIM, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        "${S.ADDED_BY} ${track.addedBy}",
+                        fontSize = 13.sp, color = Pal.TEXT_DIM, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                room.playback.trackIndex?.let { idx ->
+                    Text("${idx + 1} / ${room.queue.size}", fontSize = 12.sp, color = Pal.TEXT_FAINT)
                 }
             }
+            Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { StatusPill(s) }
+                FlowRow(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    StatusPill(s)
+                    s.audioQuality?.let { q -> QualityPill(q) }
+                }
+                val upcoming = room.queue.size - (room.playback.trackIndex?.let { it + 1 } ?: 0)
+                if (upcoming >= 2 || s.shuffleLeft != null) {
+                    IconButton(onClick = { engine.shuffleUpcoming() }) {
+                        if (s.shuffleLeft != null) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = accent)
+                        } else {
+                            Icon(Icons.Rounded.Shuffle, S.SHUFFLE, tint = Pal.TEXT_DIM, modifier = Modifier.size(21.dp))
+                        }
+                    }
+                }
                 room.radio?.let { on -> RadioButton(on) { engine.setRadio(!on) } }
                 SaveButton(track.youtubeId in saved) { lib.pick(track.toSong()) }
             }
@@ -694,13 +911,18 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
                 Icon(Icons.Rounded.SkipPrevious, null, tint = if (track != null) Pal.TEXT else Pal.TEXT_FAINT, modifier = Modifier.size(34.dp))
             }
             val playing = s.isPlaying || room.waitingForReady
+            val loading = s.phase == Phase.Resolving || s.phase == Phase.Buffering
             FilledIconButton(
                 onClick = { engine.togglePlay() },
-                enabled = track != null,
+                enabled = track != null || room.queue.isNotEmpty(),
                 modifier = Modifier.size(68.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Pal.ACCENT, contentColor = Pal.ON_ACCENT),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent, contentColor = Pal.ON_ACCENT),
             ) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, modifier = Modifier.size(38.dp))
+                if (loading) {
+                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.8.dp, color = Pal.ON_ACCENT)
+                } else {
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, modifier = Modifier.size(38.dp))
+                }
             }
             IconButton(onClick = { engine.next() }, enabled = track != null, modifier = Modifier.size(56.dp)) {
                 Icon(Icons.Rounded.SkipNext, null, tint = if (track != null) Pal.TEXT else Pal.TEXT_FAINT, modifier = Modifier.size(34.dp))
@@ -708,7 +930,7 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                if (s.volume == 0) Icons.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                if (s.volume == 0) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                 S.VOLUME, tint = Pal.TEXT_DIM, modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(8.dp))
@@ -723,21 +945,44 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
     }
 }
 
+/** Audio format / Premium quality pill shown next to the playback status. */
+@Composable
+private fun QualityPill(q: AudioQuality) {
+    val bg = if (q.premium) Pal.WARN.copy(alpha = 0.16f) else Pal.CARD
+    val fg = if (q.premium) Pal.WARN else Pal.TEXT_DIM
+    val borderCol = if (q.premium) Pal.WARN.copy(alpha = 0.45f) else Pal.BORDER
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, borderCol, RoundedCornerShape(50))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (q.premium) {
+            Dot(Pal.WARN, 6)
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(q.label(), fontSize = 11.5.sp, color = fg, fontWeight = if (q.premium) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+    }
+}
+
 /** The room's radio switch: lit in the accent while on. */
 @Composable
 private fun RadioButton(on: Boolean, onClick: () -> Unit) {
+    val accent = LocalAccent.current
     IconButton(onClick = onClick) {
         Box(
             Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (on) Pal.ACCENT.copy(alpha = 0.16f) else Color.Transparent),
+                .background(if (on) accent.copy(alpha = 0.18f) else Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Rounded.Radio,
                 if (on) S.RADIO_ON else S.RADIO_OFF,
-                tint = if (on) Pal.ACCENT else Pal.TEXT_DIM,
+                tint = if (on) accent else Pal.TEXT_DIM,
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -746,7 +991,8 @@ private fun RadioButton(on: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun StatusPill(s: UiState) {
-    val (st, col) = statusOf(s)
+    val accent = LocalAccent.current
+    val (st, col) = statusOf(s, accent)
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
@@ -771,6 +1017,7 @@ private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -
             delay(500)
         }
     }
+    val accent = LocalAccent.current
     val dur = track.durationMs ?: 0L
     val frac by animateFloatAsState(if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f, label = "mini")
     val shape = RoundedCornerShape(16.dp)
@@ -781,7 +1028,7 @@ private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -
             .fillMaxWidth()
             .clip(shape)
             .background(Pal.RAISED)
-            .border(1.dp, Pal.BORDER, shape)
+            .border(1.dp, accent.copy(alpha = 0.35f), shape)
             .clickable(onClick = onOpen),
     ) {
         Row(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -789,7 +1036,7 @@ private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(track.title, color = Pal.TEXT, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val (st, col) = statusOf(s)
+                val (st, col) = statusOf(s, accent)
                 Text(st, color = col, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val playing = s.isPlaying || room.waitingForReady
@@ -801,7 +1048,7 @@ private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -
             }
         }
         Box(Modifier.fillMaxWidth().height(3.dp).background(Pal.BORDER)) {
-            Box(Modifier.fillMaxWidth(frac).height(3.dp).background(Pal.ACCENT))
+            Box(Modifier.fillMaxWidth(frac).height(3.dp).background(accent))
         }
     }
 }
@@ -818,6 +1065,7 @@ private fun ThinSlider(
     onValueChangeFinished: (() -> Unit)? = null,
     @Suppress("UNUSED_PARAMETER") colors: SliderColors? = null,
 ) {
+    val accent = LocalAccent.current
     val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
     Slider(
         value = value,
@@ -831,13 +1079,13 @@ private fun ThinSlider(
                 Modifier
                     .size(16.dp)
                     .clip(CircleShape)
-                    .background(if (enabled) Pal.ACCENT else Pal.TEXT_FAINT),
+                    .background(if (enabled) accent else Pal.TEXT_FAINT),
             )
         },
         track = { st ->
             val f = ((st.value - valueRange.start) / span).coerceIn(0f, 1f)
             Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Pal.BORDER)) {
-                Box(Modifier.fillMaxWidth(f).height(4.dp).background(if (enabled) Pal.ACCENT else Pal.TEXT_FAINT))
+                Box(Modifier.fillMaxWidth(f).height(4.dp).background(if (enabled) accent else Pal.TEXT_FAINT))
             }
         },
     )
@@ -1049,11 +1297,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.queueItems(
     lib: LibraryUiState,
 ) {
     item(key = "queue-head") {
+        val totalMs = remember(room.queue) { room.queue.sumOf { it.durationMs ?: 0L } }
+        val summary = if (totalMs > 0L) "${S.songs(room.queue.size)} · ${fmt(totalMs)}" else S.songs(room.queue.size)
         Column(Modifier.padding(start = 4.dp, bottom = 2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = Pal.TEXT_DIM, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(S.songs(room.queue.size), color = Pal.TEXT_DIM, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(summary, color = Pal.TEXT_DIM, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
             if (room.queue.size > 1) {
                 Text(S.QUEUE_DRAG_HINT, color = Pal.TEXT_FAINT, fontSize = 12.sp, modifier = Modifier.padding(start = 26.dp))
@@ -1116,6 +1366,7 @@ private fun QueueRow(
     onSave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val accent = LocalAccent.current
     val menu = drag.menu == t.id
     val close = { drag.menu = null }
     val shape = RoundedCornerShape(10.dp)
@@ -1127,18 +1378,18 @@ private fun QueueRow(
                 .background(
                     when {
                         lifted -> Pal.RAISED
-                        current -> Pal.ACCENT.copy(alpha = 0.12f)
+                        current -> accent.copy(alpha = 0.14f)
                         else -> Pal.PANEL
                     },
                 )
-                .then(if (current || lifted) Modifier.border(1.dp, Pal.ACCENT.copy(alpha = 0.5f), shape) else Modifier)
+                .then(if (current || lifted) Modifier.border(1.dp, accent.copy(alpha = 0.55f), shape) else Modifier)
                 .clickable { engine.playTrack(t.id) }
                 .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.width(26.dp)) {
                 if (current) {
-                    Icon(Icons.Rounded.GraphicEq, null, tint = Pal.ACCENT, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.GraphicEq, null, tint = accent, modifier = Modifier.size(18.dp))
                 } else {
                     Text("${index + 1}", color = Pal.TEXT_FAINT, fontSize = 12.sp)
                 }
@@ -1187,27 +1438,118 @@ private fun memberDot(m: Member, playing: Boolean): Pair<Color, String?> {
 @Composable
 internal fun SettingsDialog(engine: Engine, s: UiState, onClose: () -> Unit) {
     var offset by remember { mutableStateOf(s.audioOffsetMs.toFloat()) }
+    var showLogin by remember { mutableStateOf(false) }
+    val accent = LocalAccent.current
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(S.SETTINGS) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // YouTube account (Premium) card
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Pal.PANEL)
+                        .border(1.dp, Pal.BORDER, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (s.ytSignedIn) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
+                            null,
+                            tint = if (s.ytSignedIn) Pal.GOOD else accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(S.LOGIN_TITLE, color = Pal.TEXT, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(S.LOGIN_EXPLAIN, color = Pal.TEXT_DIM, fontSize = 12.5.sp)
+                    if (!s.ytSignedIn) {
+                        Button(
+                            onClick = { showLogin = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(S.LOGIN_SIGN_IN, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        s.ytAccountName?.takeIf { it.isNotBlank() }?.let { name ->
+                            Text(S.loginAs(name), color = Pal.TEXT, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                        when (val c = s.loginCheck) {
+                            LoginCheck.Checking -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = accent)
+                                Spacer(Modifier.width(8.dp))
+                                Text(S.LOGIN_CHECKING, color = Pal.TEXT_DIM, fontSize = 12.5.sp)
+                            }
+                            is LoginCheck.Ok -> {
+                                val (lbl, col) = when (c.premium) {
+                                    true -> S.LOGIN_OK_PREMIUM to Pal.WARN
+                                    false -> S.LOGIN_OK_STANDARD to Pal.GOOD
+                                    null -> S.LOGIN_OK to Pal.GOOD
+                                }
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(col.copy(alpha = 0.14f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Dot(col, 7)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(lbl, color = col, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            is LoginCheck.Failed -> Text(c.reason, color = Pal.BAD, fontSize = 12.5.sp)
+                            LoginCheck.Unknown -> {}
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { engine.checkYouTubeLogin() },
+                                enabled = s.loginCheck !is LoginCheck.Checking,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text(S.LOGIN_CHECK, fontSize = 13.sp) }
+                            OutlinedButton(
+                                onClick = { engine.clearYouTubeLogin() },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Pal.BAD),
+                            ) { Text(S.LOGIN_SIGN_OUT, fontSize = 13.sp) }
+                        }
+                    }
+                }
+                HorizontalDivider(color = Pal.BORDER, modifier = Modifier.padding(vertical = 4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(S.NORMALIZE, color = Pal.TEXT, fontSize = 16.sp, modifier = Modifier.weight(1f))
                     Switch(
                         checked = s.normalize,
                         onCheckedChange = { engine.setNormalize(it) },
-                        colors = SwitchDefaults.colors(checkedTrackColor = Pal.ACCENT),
+                        colors = SwitchDefaults.colors(checkedTrackColor = accent),
                     )
                 }
                 Text(S.NORMALIZE_EXPLAIN, color = Pal.TEXT_DIM, fontSize = 13.sp)
                 HorizontalDivider(color = Pal.BORDER, modifier = Modifier.padding(vertical = 8.dp))
+                if (s.solo) {
+                    Text(
+                        S.SOLO_SYNC_NOTE,
+                        color = Pal.TEXT_DIM,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Pal.PANEL)
+                            .padding(10.dp),
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(S.LOW_LATENCY_TITLE, color = Pal.TEXT, fontSize = 16.sp, modifier = Modifier.weight(1f))
                     Switch(
                         checked = s.lowLatency,
                         onCheckedChange = { engine.setLowLatency(it) },
-                        colors = SwitchDefaults.colors(checkedTrackColor = Pal.ACCENT),
+                        colors = SwitchDefaults.colors(checkedTrackColor = accent),
                     )
                 }
                 Text(S.LOW_LATENCY_EXPLAIN, color = Pal.TEXT_DIM, fontSize = 13.sp)
@@ -1229,6 +1571,111 @@ internal fun SettingsDialog(engine: Engine, s: UiState, onClose: () -> Unit) {
         confirmButton = { TextButton(onClick = onClose) { Text("OK") } },
         containerColor = Pal.CARD,
     )
+    if (showLogin) {
+        YouTubeLoginDialog(
+            onSignedIn = { creds ->
+                showLogin = false
+                engine.setYouTubeLogin(creds)
+            },
+            onDismiss = { showLogin = false },
+        )
+    }
+}
+
+/** Embedded WebView dialog for signing in to YouTube Music and capturing session cookies. */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun YouTubeLoginDialog(
+    onSignedIn: (YouTubeCredentials) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var progress by remember { mutableStateOf(0) }
+    var captured by remember { mutableStateOf(false) }
+    val accent = LocalAccent.current
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Pal.BG)
+                .safeDrawingPadding(),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Pal.PANEL)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, S.CLOSE, tint = Pal.TEXT)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(S.LOGIN_DIALOG_TITLE, color = Pal.TEXT, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(S.LOGIN_DIALOG_HINT, color = Pal.TEXT_DIM, fontSize = 12.sp, maxLines = 2)
+                }
+            }
+            if (progress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    color = accent,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.setSupportZoom(true)
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            private fun tryCapture(view: WebView?, url: String?) {
+                                if (captured || url == null) return
+                                val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
+                                val onYoutube = host.endsWith("youtube.com") && !host.startsWith("accounts.")
+                                if (!onYoutube) return
+                                cm.flush()
+                                val c1 = cm.getCookie(YouTubeAuth.MUSIC_ORIGIN).orEmpty()
+                                val c2 = cm.getCookie(YouTubeAuth.YT_ORIGIN).orEmpty()
+                                val merged = listOf(c2, c1).filter { it.isNotBlank() }.joinToString("; ")
+                                val creds = YouTubeAuth.extractCredentials(merged) ?: return
+                                captured = true
+                                view?.evaluateJavascript(
+                                    "(function(){try{return window.ytcfg&&window.ytcfg.get('VISITOR_DATA')||'';}catch(e){return '';}})()",
+                                ) { raw ->
+                                    val visitor = raw?.trim('"')?.takeIf { it.isNotBlank() && it != "null" }
+                                    onSignedIn(creds.copy(visitorData = visitor))
+                                } ?: onSignedIn(creds)
+                            }
+
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                tryCapture(view, request?.url?.toString())
+                                return false
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                tryCapture(view, url)
+                            }
+                        }
+                        loadUrl(YouTubeAuth.LOGIN_URL)
+                    }
+                },
+            )
+        }
+    }
 }
 
 @Composable

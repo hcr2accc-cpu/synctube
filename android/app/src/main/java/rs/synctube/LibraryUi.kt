@@ -119,7 +119,7 @@ internal fun RoomTabs(lib: LibraryUiState) {
 @Composable
 internal fun Working(text: String, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Pal.ACCENT)
+        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = LocalAccent.current)
         Spacer(Modifier.width(8.dp))
         Text(text, color = Pal.TEXT_DIM, fontSize = 13.sp)
     }
@@ -326,7 +326,7 @@ internal fun QueueButton(added: Boolean, modifier: Modifier = Modifier, onClick:
         Icon(
             if (added) Icons.Rounded.Check else Icons.Rounded.Add,
             S.ADD,
-            tint = if (added) Pal.GOOD else Pal.ACCENT,
+            tint = if (added) Pal.GOOD else LocalAccent.current,
             modifier = Modifier.size(24.dp),
         )
     }

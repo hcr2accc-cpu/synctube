@@ -26,6 +26,8 @@ pub enum Icon {
     Trash,
     ListAdd,
     Radio,
+    Headphones,
+    External,
 }
 
 /// A framed button showing `icon`, `size` points square.
@@ -490,6 +492,55 @@ pub fn paint(painter: &egui::Painter, icon: Icon, r: Rect, color: Color32) {
                 );
                 painter.line_segment([pos2(rt, cy - w * 0.35), pos2(rt, cy + w * 0.35)], thin);
             }
+        }
+        Icon::Headphones => {
+            let arc_r = w * 0.44;
+            let arc_c = pos2(cx, cy + w * 0.04);
+            let pts: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let a = std::f32::consts::PI + (i as f32 / 14.0) * std::f32::consts::PI;
+                    pos2(arc_c.x + arc_r * a.cos(), arc_c.y + arc_r * a.sin())
+                })
+                .collect();
+            painter.add(Shape::line(pts, stroke));
+            let cup_w = (w * 0.22).max(2.6);
+            let cup_h = w * 0.4;
+            let cup_y = cy + w * 0.02;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(arc_c.x - arc_r - cup_w * 0.2, cup_y),
+                    vec2(cup_w, cup_h),
+                ),
+                2.5,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(arc_c.x + arc_r - cup_w * 0.8, cup_y),
+                    vec2(cup_w, cup_h),
+                ),
+                2.5,
+                color,
+            );
+        }
+        Icon::External => {
+            let thin = Stroke::new((w * 0.12).max(1.4), color);
+            // Open box bottom-left
+            let m = w * 0.42;
+            painter.add(Shape::line(
+                vec![
+                    pos2(l + m, t + w * 0.14),
+                    pos2(l, t + w * 0.14),
+                    pos2(l, b),
+                    pos2(rt - w * 0.14, b),
+                    pos2(rt - w * 0.14, b - m),
+                ],
+                thin,
+            ));
+            // Arrow to top-right
+            painter.line_segment([pos2(cx - w * 0.05, cy + w * 0.05), pos2(rt, t)], thin);
+            painter.line_segment([pos2(rt - w * 0.36, t), pos2(rt, t)], thin);
+            painter.line_segment([pos2(rt, t), pos2(rt, t + w * 0.36)], thin);
         }
     }
 }

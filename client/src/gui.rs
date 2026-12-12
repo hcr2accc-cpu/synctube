@@ -48,6 +48,14 @@ enum Screen {
     Room,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SettingsTab {
+    #[default]
+    Audio,
+    Account,
+    Sync,
+}
+
 enum Scroll {
     Index(usize),
     End,
@@ -89,8 +97,13 @@ pub struct App {
     /// Search finds playlists instead of songs.
     search_playlists: bool,
     settings_open: bool,
+    settings_tab: SettingsTab,
     /// Outcome of the last cookies.txt import (ok, text).
     cookies_msg: Option<(bool, String)>,
+    /// Watching Downloads for a newly exported cookies.txt (`Some(baseline_mtime)`).
+    cookies_watching: Option<Option<std::time::SystemTime>>,
+    cookies_last_poll: Instant,
+    cookies_auto_delete: bool,
     /// The "remove every song?" question is showing.
     confirm_clear: bool,
     /// Last `View::video_closed` seen.
@@ -170,7 +183,11 @@ impl App {
             volume: config.volume,
             search_playlists: config.search_playlists,
             settings_open: false,
+            settings_tab: SettingsTab::Audio,
             cookies_msg: None,
+            cookies_watching: None,
+            cookies_last_poll: Instant::now(),
+            cookies_auto_delete: true,
             confirm_clear: false,
             video_closed_seen: 0,
             video_host,
@@ -376,9 +393,28 @@ impl App {
             }
         }
         let mut submit = false;
+        let mut solo = false;
         let mut cancel = false;
         let mut recent_action = None;
         background_panel().show(ui, |ui| {
+            // Top-right Settings button so users can set up YouTube Premium or EQ before connecting.
+            let top_right = Rect::from_min_size(
+                pos2(ui.max_rect().right() - 48.0, ui.max_rect().top() + 12.0),
+                vec2(36.0, 36.0),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(top_right), |ui| {
+                let r = icons::ghost(ui, Icon::Gear, 34.0, true).on_hover_text(s::SETTINGS);
+                if !self.config.login_browser.is_empty() {
+                    ui.painter().circle_filled(
+                        pos2(r.rect.right() - 6.0, r.rect.top() + 6.0),
+                        3.5,
+                        theme::GOOD,
+                    );
+                }
+                if r.clicked() {
+                    self.settings_open = !self.settings_open;
+                }
+            });
             footer(ui, view);
             centered_card(ui, "connect_card", 420.0, |ui| {
                 brand_header(ui, s::APP_TITLE, s::CONNECT_HEADING);
@@ -436,16 +472,44 @@ impl App {
                     cancel = ui
                         .add_sized([ui.available_width(), 36.0], egui::Button::new(s::CANCEL))
                         .clicked();
-                } else if primary_button(
-                    ui,
-                    None,
-                    s::CONNECT,
-                    vec2(ui.available_width(), 40.0),
-                    true,
-                )
-                .clicked()
-                {
-                    submit = true;
+                } else {
+                    if primary_button(ui, None, s::CONNECT, vec2(ui.available_width(), 40.0), true)
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let line_w = ((ui.available_width() - 34.0) / 2.0).max(20.0);
+                        let (l, _) = ui.allocate_exact_size(vec2(line_w, 12.0), Sense::hover());
+                        ui.painter().hline(
+                            l.x_range(),
+                            l.center().y,
+                            Stroke::new(1.0, theme::BORDER),
+                        );
+                        ui.label(
+                            RichText::new(s::OR_DIVIDER)
+                                .size(11.5)
+                                .color(theme::TEXT_FAINT),
+                        );
+                        let (r, _) = ui.allocate_exact_size(vec2(line_w, 12.0), Sense::hover());
+                        ui.painter().hline(
+                            r.x_range(),
+                            r.center().y,
+                            Stroke::new(1.0, theme::BORDER),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    if secondary_button(
+                        ui,
+                        Some(Icon::Headphones),
+                        s::SOLO_BUTTON,
+                        vec2(ui.available_width(), 38.0),
+                    )
+                    .clicked()
+                    {
+                        solo = true;
+                    }
                 }
                 if let Some(e) = &self.connect_error {
                     ui.add_space(8.0);
@@ -460,6 +524,10 @@ impl App {
             self.send(Command::Leave);
             self.search_open = false;
             self.connecting = false;
+        } else if solo && !self.connecting {
+            self.connect_error = None;
+            self.send(Command::StartSolo);
+            self.screen = Screen::Room;
         } else if let Some(action) = recent_action {
             match action {
                 RecentAction::Join(i) => {
@@ -625,14 +693,25 @@ impl App {
                             .color(theme::TEXT),
                     );
                     ui.add_space(6.0);
-                    tag(
-                        ui,
-                        &format!("{} {}", s::ROOM, room.name),
-                        theme::CARD,
-                        theme::BORDER,
-                        theme::TEXT_DIM,
-                        None,
-                    );
+                    if view.solo {
+                        tag(
+                            ui,
+                            s::SOLO_ROOM_NAME,
+                            theme::accent_alpha(28),
+                            theme::accent_alpha(90),
+                            theme::TEXT,
+                            Some(theme::accent()),
+                        );
+                    } else {
+                        tag(
+                            ui,
+                            &format!("{} {}", s::ROOM, room.name),
+                            theme::CARD,
+                            theme::BORDER,
+                            theme::TEXT_DIM,
+                            None,
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(egui::Button::new(s::LEAVE).min_size(vec2(0.0, 30.0)))
@@ -665,15 +744,18 @@ impl App {
             )
             .show(ui, |ui| self.add_bar_ui(ui));
 
-        egui::Panel::right("members")
-            .resizable(false)
-            .exact_size(SIDEBAR_W)
-            .frame(
-                Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(Margin::same(14)),
-            )
-            .show(ui, |ui| sidebar_ui(ui, view));
+        // In offline solo mode, hide the empty members sidebar to give the player & queue more room.
+        if !view.solo {
+            egui::Panel::right("members")
+                .resizable(false)
+                .exact_size(SIDEBAR_W)
+                .frame(
+                    Frame::new()
+                        .fill(theme::PANEL)
+                        .inner_margin(Margin::same(14)),
+                )
+                .show(ui, |ui| sidebar_ui(ui, view));
+        }
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(16)))
@@ -831,11 +913,37 @@ impl App {
             }
         }
         let nothing_focused = ctx.memory(|m| m.focused().is_none());
-        if nothing_focused
-            && (room.current_track().is_some() || !room.queue.is_empty())
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space))
-        {
-            self.send(Command::TogglePlay);
+        if nothing_focused {
+            if (room.current_track().is_some() || !room.queue.is_empty())
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space))
+            {
+                self.send(Command::TogglePlay);
+            }
+            if let Some(track) = room.current_track() {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft)) {
+                    let cur = self.view().position_ms().unwrap_or(0);
+                    let target = cur.saturating_sub(5_000);
+                    self.send(Command::Seek(target));
+                    self.seek_hold = Some((target, Instant::now()));
+                } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowRight)) {
+                    let cur = self.view().position_ms().unwrap_or(0);
+                    let mut target = cur.saturating_add(5_000);
+                    if let Some(d) = track.duration_ms {
+                        target = target.min(d);
+                    }
+                    self.send(Command::Seek(target));
+                    self.seek_hold = Some((target, Instant::now()));
+                }
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::M)) {
+                if self.volume <= 0.0 {
+                    let v = self.muted_from.take().unwrap_or(50.0);
+                    self.set_volume(v);
+                } else {
+                    self.muted_from = Some(self.volume);
+                    self.set_volume(0.0);
+                }
+            }
         }
     }
 
@@ -1155,11 +1263,22 @@ impl App {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(s::NOW_PLAYING.to_uppercase())
-                            .font(bold_font(11.0))
-                            .color(theme::accent()),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(s::NOW_PLAYING.to_uppercase())
+                                .font(bold_font(11.0))
+                                .color(theme::accent()),
+                        );
+                        if let Some(idx) = room.playback.track_index {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{} / {}", idx + 1, room.queue.len()))
+                                        .size(11.5)
+                                        .color(theme::TEXT_FAINT),
+                                );
+                            });
+                        }
+                    });
                     match &track {
                         Some(t) => {
                             ui.add(
@@ -1171,17 +1290,21 @@ impl App {
                                 .truncate(),
                             )
                             .on_hover_text(&t.title);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.label(
-                                    RichText::new(s::ADDED_BY).size(12.5).color(theme::TEXT_DIM),
-                                );
-                                ui.label(
-                                    RichText::new(&t.added_by)
-                                        .size(12.5)
-                                        .color(theme::name_color(&t.added_by)),
-                                );
-                            });
+                            if !t.added_by.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(
+                                        RichText::new(s::ADDED_BY)
+                                            .size(12.5)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    ui.label(
+                                        RichText::new(&t.added_by)
+                                            .size(12.5)
+                                            .color(theme::name_color(&t.added_by)),
+                                    );
+                                });
+                            }
                         }
                         None => {
                             ui.label(
@@ -1198,15 +1321,31 @@ impl App {
                     }
                     if track.is_some() {
                         ui.add_space(2.0);
-                        let (text, color) = status(view);
-                        tag(
-                            ui,
-                            &text,
-                            color.gamma_multiply(0.12),
-                            color.gamma_multiply(0.35),
-                            theme::TEXT,
-                            Some(color),
-                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                            let (text, color) = status(view);
+                            tag(
+                                ui,
+                                &text,
+                                color.gamma_multiply(0.12),
+                                color.gamma_multiply(0.35),
+                                theme::TEXT,
+                                Some(color),
+                            );
+                            if let Some(q) = &view.audio_quality {
+                                let (fill, border, fg, dot) = if q.premium {
+                                    (
+                                        theme::WARN.gamma_multiply(0.16),
+                                        theme::WARN.gamma_multiply(0.45),
+                                        theme::WARN,
+                                        Some(theme::WARN),
+                                    )
+                                } else {
+                                    (theme::CARD, theme::BORDER, theme::TEXT_DIM, None)
+                                };
+                                tag(ui, &q.label(), fill, border, fg, dot);
+                            }
+                        });
                     }
                 });
             });
@@ -1352,8 +1491,14 @@ impl App {
             }
             // Older servers have no radio, so there is no switch.
             if let Some(on) = room.radio {
+                let tip = match (view.solo, on) {
+                    (true, true) => s::SOLO_RADIO_ON,
+                    (true, false) => s::SOLO_RADIO_OFF,
+                    (false, true) => s::RADIO_ON,
+                    (false, false) => s::RADIO_OFF,
+                };
                 if icons::toggle(ui, Icon::Radio, 36.0, on)
-                    .on_hover_text(if on { s::RADIO_ON } else { s::RADIO_OFF })
+                    .on_hover_text(tip)
                     .clicked()
                 {
                     self.send(Command::SetRadio(!on));
@@ -2100,10 +2245,10 @@ const EQ_FREQ_LABELS: [&str; crate::eq::BANDS] = [
 ];
 
 impl App {
-    /// The settings window (equalizer and video mode), over the room screen.
+    /// The settings window (Audio & Video, YouTube account wizard, Sync).
     fn settings_ui(&mut self, ctx: &egui::Context, view: &View) {
         let screen = ctx.content_rect();
-        let w = (screen.width() - 32.0).clamp(260.0, 620.0);
+        let w = (screen.width() - 32.0).clamp(280.0, 620.0);
         let margin = if w < 400.0 { 14 } else { 22 };
         let mut close = false;
         let resp = egui::Modal::new(Id::unique("settings_modal"))
@@ -2133,65 +2278,144 @@ impl App {
                         }
                     });
                 });
+                ui.add_space(10.0);
+                // Tab bar for quick navigation without a long scrolling wall.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for (tab, label) in [
+                        (SettingsTab::Audio, s::SETTINGS_TAB_AUDIO),
+                        (SettingsTab::Account, s::SETTINGS_TAB_ACCOUNT),
+                        (SettingsTab::Sync, s::SETTINGS_TAB_SYNC),
+                    ] {
+                        if toggle_pill(ui, label, self.settings_tab == tab).clicked() {
+                            self.settings_tab = tab;
+                        }
+                    }
+                });
                 ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(10.0);
                 egui::ScrollArea::vertical()
-                    .max_height((screen.height() - 120.0).max(200.0))
+                    .max_height((screen.height() - 180.0).max(220.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_width(inner_w);
-                        section_label(ui, s::EQ_TITLE);
-                        ui.add_space(6.0);
-                        self.eq_ui(ui);
-                        ui.add_space(18.0);
-                        ui.separator();
-                        ui.add_space(12.0);
-                        section_label(ui, s::VIDEO_TITLE);
-                        ui.add_space(6.0);
-                        let on = self.config.video;
-                        if toggle_pill(ui, if on { s::ON } else { s::OFF }, on).clicked() {
-                            self.config.video = !on;
-                            self.config.save();
-                            self.send(Command::SetVideo(!on));
+                        match self.settings_tab {
+                            SettingsTab::Audio => {
+                                section_label(ui, s::EQ_TITLE);
+                                ui.add_space(6.0);
+                                self.eq_ui(ui);
+                                ui.add_space(18.0);
+                                ui.separator();
+                                ui.add_space(12.0);
+                                section_label(ui, s::VIDEO_TITLE);
+                                ui.add_space(6.0);
+                                let on = self.config.video;
+                                if toggle_pill(ui, if on { s::ON } else { s::OFF }, on).clicked() {
+                                    self.config.video = !on;
+                                    self.config.save();
+                                    self.send(Command::SetVideo(!on));
+                                }
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(s::VIDEO_EXPLAIN)
+                                            .size(12.5)
+                                            .color(theme::TEXT_DIM),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            SettingsTab::Account => {
+                                self.login_ui(ui, &view.login, &view.js);
+                            }
+                            SettingsTab::Sync => {
+                                if view.solo {
+                                    Frame::new()
+                                        .fill(theme::PANEL)
+                                        .stroke(Stroke::new(1.0, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::same(10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(s::SETTINGS_SYNC_SOLO_NOTE)
+                                                        .size(12.5)
+                                                        .color(theme::TEXT_DIM),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                    ui.add_space(12.0);
+                                }
+                                self.latency_ui(ui);
+                            }
                         }
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(s::VIDEO_EXPLAIN)
-                                    .size(12.5)
-                                    .color(theme::TEXT_DIM),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.separator();
-                        ui.add_space(12.0);
-                        self.login_ui(ui, &view.login, &view.js);
-                        ui.add_space(18.0);
-                        ui.separator();
-                        ui.add_space(12.0);
-                        self.latency_ui(ui);
                     });
             });
         if close || resp.should_close() {
             self.settings_open = false;
+            self.cookies_watching = None;
             self.config.save();
         }
     }
 
-    /// The browser whose YouTube login yt-dlp uses, and a check that it works.
+    /// Starts watching the Downloads folder for a newly exported cookies.txt.
+    fn start_watching_cookies(&mut self) {
+        let baseline = crate::cookies::downloads_dir()
+            .and_then(|d| crate::cookies::newest_export(&d))
+            .map(|(t, _)| t);
+        self.cookies_watching = Some(baseline);
+        self.cookies_last_poll = Instant::now();
+    }
+
+    /// Polls the Downloads folder once per second while the wizard is waiting
+    /// for a newly exported `cookies.txt`.
+    fn poll_cookies_watch(&mut self, ctx: &egui::Context) {
+        let Some(baseline) = self.cookies_watching else {
+            return;
+        };
+        if self.cookies_last_poll.elapsed() >= Duration::from_secs(1) {
+            self.cookies_last_poll = Instant::now();
+            if let Some(dir) = crate::cookies::downloads_dir() {
+                if let Some((mtime, path)) = crate::cookies::newest_export(&dir) {
+                    let is_newer = baseline.is_none_or(|b| mtime > b);
+                    if is_newer {
+                        let del = self.cookies_auto_delete;
+                        let res = crate::cookies::import_and_maybe_delete(&path, del);
+                        if res.is_ok() {
+                            self.cookies_watching = None;
+                        }
+                        self.cookies_imported(res, del);
+                        return;
+                    }
+                }
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// The browser whose YouTube login yt-dlp uses, with a guided wizard for
+    /// Brave / Chrome / Edge and Premium status verification.
     fn login_ui(&mut self, ui: &mut egui::Ui, check: &LoginCheck, js: &JsState) {
         use crate::cookies::{self, FILE_LOGIN};
+        self.poll_cookies_watch(ui.ctx());
         section_label(ui, s::LOGIN_TITLE);
         ui.add_space(6.0);
-        // A cookies.txt dropped on the window while the settings are open
-        // (any file: a wrong one gets told why it is refused).
+        // A cookies.txt dropped on the window while the settings are open.
         let dropped = ui
             .ctx()
             .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
         if let Some(path) = dropped {
-            self.cookies_imported(cookies::import(&path));
+            let res = cookies::import_and_maybe_delete(&path, false);
+            if res.is_ok() {
+                self.cookies_watching = None;
+            }
+            self.cookies_imported(res, false);
         }
         let current = self.config.login_browser.clone();
+        let has_ff = cookies::has_firefox_profile();
         let mut chosen = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -2199,7 +2423,12 @@ impl App {
                 chosen = Some(String::new());
             }
             for (id, name) in crate::ytdlp::LOGIN_BROWSERS {
-                if toggle_pill(ui, name, current == *id).clicked() {
+                let label = if *id == "firefox" && has_ff {
+                    format!("{name} ({})", s::LOGIN_FIREFOX_EASY)
+                } else {
+                    (*name).to_string()
+                };
+                if toggle_pill(ui, &label, current == *id).clicked() {
                     chosen = Some((*id).to_string());
                 }
             }
@@ -2216,6 +2445,7 @@ impl App {
             self.config.login_browser = b.clone();
             self.config.save();
             self.cookies_msg = None;
+            self.cookies_watching = None;
             let source = Some(b).filter(|b| !b.is_empty());
             // A file login is checked once there is a file to check.
             let check_now = source
@@ -2226,7 +2456,7 @@ impl App {
                 self.send(Command::CheckLogin);
             }
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.add(
             egui::Label::new(
                 RichText::new(s::LOGIN_EXPLAIN)
@@ -2239,33 +2469,140 @@ impl App {
             return;
         }
         let file = self.config.login_browser == FILE_LOGIN;
-        ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(if !file {
-                    s::LOGIN_HINT.to_string()
-                } else if cfg!(windows) {
-                    format!("{}\n{}", s::COOKIES_WHY, s::COOKIES_STEPS)
-                } else {
-                    s::COOKIES_STEPS.to_string()
-                })
-                .size(12.5)
-                .color(theme::TEXT_DIM),
-            )
-            .wrap(),
-        );
-        if file {
+        if !file {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(s::LOGIN_HINT)
+                        .size(12.5)
+                        .color(theme::TEXT_DIM),
+                )
+                .wrap(),
+            );
+        } else {
+            ui.add_space(10.0);
+            // Guided 2-step wizard cards for Chromium browsers (Brave / Chrome / Edge).
+            let step_frame = || {
+                Frame::new()
+                    .fill(theme::PANEL)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+            };
+            step_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(s::WIZARD_STEP1_TITLE)
+                        .font(bold_font(13.0))
+                        .color(theme::TEXT),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(s::WIZARD_STEP1_DESC)
+                            .size(12.0)
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                if secondary_button(
+                    ui,
+                    Some(Icon::External),
+                    s::WIZARD_OPEN_EXT,
+                    vec2(170.0, 30.0),
+                )
+                .clicked()
+                {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(cookies::EXTENSION_URL));
+                }
+            });
+            ui.add_space(8.0);
+            step_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(s::WIZARD_STEP2_TITLE)
+                        .font(bold_font(13.0))
+                        .color(theme::TEXT),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(s::WIZARD_STEP2_DESC)
+                            .size(12.0)
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    if primary_button(
+                        ui,
+                        Some(Icon::External),
+                        s::WIZARD_OPEN_YT,
+                        vec2(206.0, 32.0),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        if !cookies::open_private_youtube() {
+                            ui.ctx()
+                                .open_url(egui::OpenUrl::new_tab(cookies::YOUTUBE_URL));
+                        }
+                        self.start_watching_cookies();
+                    }
+                    if self.cookies_watching.is_some() {
+                        let stop =
+                            egui::Button::new(RichText::new(s::WIZARD_WATCH_STOP).size(12.5))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(vec2(0.0, 32.0));
+                        if ui.add(stop).clicked() {
+                            self.cookies_watching = None;
+                        }
+                    } else {
+                        let watch =
+                            egui::Button::new(RichText::new(s::WIZARD_WATCH_START).size(12.5))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(vec2(0.0, 32.0));
+                        if ui.add(watch).clicked() {
+                            self.start_watching_cookies();
+                        }
+                    }
+                });
+                if self.cookies_watching.is_some() {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(theme::accent()));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(s::WIZARD_WATCHING)
+                                    .size(12.0)
+                                    .color(theme::accent()),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.cookies_auto_delete, s::WIZARD_AUTO_DELETE);
+            });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let import = egui::Button::new(RichText::new(s::COOKIES_IMPORT).size(12.5))
                     .corner_radius(CornerRadius::same(13))
                     .min_size(vec2(0.0, 26.0));
                 if ui.add(import).clicked() {
+                    let del = self.cookies_auto_delete;
                     let result = match cookies::downloads_dir() {
-                        Some(dir) => cookies::import_newest(&dir),
+                        Some(dir) => cookies::import_newest_opt_delete(&dir, del),
                         None => Err(s::COOKIES_NOT_FOUND.to_string()),
                     };
-                    self.cookies_imported(result);
+                    if result.is_ok() {
+                        self.cookies_watching = None;
+                    }
+                    self.cookies_imported(result, del);
                 }
                 if cookies::imported() {
                     let remove = egui::Button::new(RichText::new(s::COOKIES_REMOVE).size(12.5))
@@ -2274,10 +2611,17 @@ impl App {
                     if ui.add(remove).clicked() {
                         cookies::forget();
                         self.cookies_msg = None;
+                        self.cookies_watching = None;
                         self.send(Command::SetLoginBrowser(Some(FILE_LOGIN.into())));
                     }
                 }
             });
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(s::WIZARD_DROP_HINT)
+                    .size(11.5)
+                    .color(theme::TEXT_FAINT),
+            );
             match &self.cookies_msg {
                 Some((true, text)) => {
                     ui.add_space(4.0);
@@ -2294,8 +2638,8 @@ impl App {
                 return;
             }
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
             let busy = *check == LoginCheck::Checking;
             let button = egui::Button::new(RichText::new(s::LOGIN_CHECK).size(12.5))
                 .corner_radius(CornerRadius::same(13))
@@ -2307,13 +2651,35 @@ impl App {
             match check {
                 LoginCheck::Unknown => {}
                 LoginCheck::Checking => {
+                    ui.add(egui::Spinner::new().size(13.0).color(theme::accent()));
                     ui.label(
                         RichText::new(s::LOGIN_CHECKING)
                             .size(12.5)
                             .color(theme::TEXT_DIM),
                     );
                 }
-                LoginCheck::Ok => {
+                LoginCheck::Ok {
+                    premium: Some(true),
+                } => {
+                    tag(
+                        ui,
+                        s::LOGIN_OK_PREMIUM,
+                        theme::WARN.gamma_multiply(0.16),
+                        theme::WARN.gamma_multiply(0.45),
+                        theme::WARN,
+                        Some(theme::WARN),
+                    );
+                }
+                LoginCheck::Ok {
+                    premium: Some(false),
+                } => {
+                    ui.label(
+                        RichText::new(s::LOGIN_OK_STANDARD)
+                            .size(12.5)
+                            .color(theme::GOOD),
+                    );
+                }
+                LoginCheck::Ok { premium: None } => {
                     ui.label(RichText::new(s::LOGIN_OK).size(12.5).color(theme::GOOD));
                 }
                 LoginCheck::Failed(_) => {
@@ -2347,11 +2713,16 @@ impl App {
 
     /// After a cookies.txt import: switches the login to the file and
     /// checks it, or shows why the file was refused.
-    fn cookies_imported(&mut self, result: Result<usize, String>) {
+    fn cookies_imported(&mut self, result: Result<usize, String>, deleted: bool) {
         use crate::cookies::FILE_LOGIN;
         match result {
             Ok(_) => {
-                self.cookies_msg = Some((true, s::COOKIES_IMPORTED.into()));
+                let msg = if deleted {
+                    s::COOKIES_IMPORTED_DELETED
+                } else {
+                    s::COOKIES_IMPORTED
+                };
+                self.cookies_msg = Some((true, msg.into()));
                 if self.config.login_browser != FILE_LOGIN {
                     self.config.login_browser = FILE_LOGIN.into();
                     self.config.save();
@@ -2948,6 +3319,48 @@ fn primary_button(
     }
 }
 
+/// An outlined, softly tinted secondary action button (e.g. "Slušaj sam", wizard links).
+fn secondary_button(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    text: &str,
+    size: egui::Vec2,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if resp.hovered() {
+        theme::accent_alpha(38)
+    } else {
+        theme::accent_alpha(18)
+    };
+    let border = if resp.hovered() {
+        theme::accent()
+    } else {
+        theme::accent_alpha(95)
+    };
+    let p = ui.painter();
+    p.rect(
+        rect,
+        8.0,
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let color = theme::TEXT;
+    let g = p.layout_no_wrap(text.to_string(), bold_font(13.5), color);
+    let icon_w = if icon.is_some() { 13.0 + 7.0 } else { 0.0 };
+    let left = rect.center().x - (icon_w + g.size().x) / 2.0;
+    if let Some(icon) = icon {
+        let r = Rect::from_min_size(pos2(left, rect.center().y - 6.5), vec2(13.0, 13.0));
+        icons::paint(p, icon, r, theme::accent());
+    }
+    p.galley(
+        pos2(left + icon_w, rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A small rounded label, optionally with a status dot.
 fn tag(
     ui: &mut egui::Ui,
@@ -3351,6 +3764,25 @@ fn sync_card(ui: &mut egui::Ui, view: &View) {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
             section_label(ui, s::SYNC_TITLE);
+            if view.is_solo() {
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(s::SOLO_SYNC_NOTE)
+                            .size(12.0)
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(2.0);
+                kv(
+                    ui,
+                    s::PING,
+                    &view.rtt_ms.map_or("—".into(), |r| format!("{r} ms")),
+                    theme::TEXT,
+                );
+                return;
+            }
             sync_dots(ui, view);
             // While a song plays the dots say it (the words are their
             // tooltip); every other state still gets its words.
@@ -3408,16 +3840,38 @@ fn status(view: &View) -> (String, Color32) {
             }
         }
         Phase::Paused => (s::PHASE_PAUSED.into(), theme::TEXT_DIM),
-        Phase::Playing => match view.drift_ms {
-            Some(d) if d.abs() > shared::sync::DRIFT_IGNORE_MS => (s::SYNCING.into(), theme::WARN),
-            Some(d) if view.low_latency => (s::synced_ms(d), theme::GOOD),
-            _ => (s::SYNCED.into(), theme::GOOD),
-        },
+        Phase::Playing => {
+            if view.solo {
+                (s::SOLO_STATUS.into(), theme::GOOD)
+            } else if view.is_solo() {
+                (s::SOLO_IN_ROOM.into(), theme::GOOD)
+            } else {
+                match view.drift_ms {
+                    Some(d) if d.abs() > shared::sync::DRIFT_IGNORE_MS => {
+                        (s::SYNCING.into(), theme::WARN)
+                    }
+                    Some(d) if view.low_latency => (s::synced_ms(d), theme::GOOD),
+                    _ => (s::SYNCED.into(), theme::GOOD),
+                }
+            }
+        }
         Phase::Error(e) => (e.clone(), theme::BAD),
     }
 }
 
 fn connection_pill(ui: &mut egui::Ui, view: &View) {
+    if view.solo {
+        let color = theme::accent();
+        tag(
+            ui,
+            s::SOLO_PILL,
+            color.gamma_multiply(0.12),
+            color.gamma_multiply(0.35),
+            theme::TEXT,
+            Some(color),
+        );
+        return;
+    }
     let (color, text) = match &view.conn {
         ConnState::Connected => (
             theme::GOOD,
@@ -3515,7 +3969,12 @@ impl eframe::App for App {
                 let shared = shared.clone();
                 self.deps_ui(ui, &view, shared);
             }
-            Screen::Connect => self.connect_ui(ui, &view),
+            Screen::Connect => {
+                self.connect_ui(ui, &view);
+                if self.settings_open && matches!(self.screen, Screen::Connect) {
+                    self.settings_ui(&ctx, &view);
+                }
+            }
             Screen::Room => {
                 self.room_ui(ui, &view);
                 if self.settings_open && matches!(self.screen, Screen::Room) {
@@ -3697,6 +4156,34 @@ mod tests {
             &s::saved_to("x", 0, 0),
             &s::saved_to("x", 3, 0),
             &s::saved_to("x", 3, 1),
+            s::SOLO_BUTTON,
+            s::SOLO_ROOM_NAME,
+            s::SOLO_PILL,
+            s::SOLO_STATUS,
+            s::SOLO_IN_ROOM,
+            s::SOLO_SYNC_NOTE,
+            s::SOLO_RADIO_ON,
+            s::SOLO_RADIO_OFF,
+            s::OR_DIVIDER,
+            s::SETTINGS_TAB_AUDIO,
+            s::SETTINGS_TAB_ACCOUNT,
+            s::SETTINGS_TAB_SYNC,
+            s::SETTINGS_SYNC_SOLO_NOTE,
+            s::LOGIN_OK_PREMIUM,
+            s::LOGIN_OK_STANDARD,
+            s::LOGIN_FIREFOX_EASY,
+            s::WIZARD_STEP1_TITLE,
+            s::WIZARD_STEP1_DESC,
+            s::WIZARD_OPEN_EXT,
+            s::WIZARD_STEP2_TITLE,
+            s::WIZARD_STEP2_DESC,
+            s::WIZARD_OPEN_YT,
+            s::WIZARD_WATCHING,
+            s::WIZARD_WATCH_START,
+            s::WIZARD_WATCH_STOP,
+            s::WIZARD_AUTO_DELETE,
+            s::WIZARD_DROP_HINT,
+            s::COOKIES_IMPORTED_DELETED,
             "čćšžđČĆŠŽĐ…·—+%",
         ]
         .concat();

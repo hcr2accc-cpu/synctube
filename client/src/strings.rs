@@ -9,6 +9,16 @@ pub const ROOM: &str = "Soba";
 pub const PASSWORD: &str = "Lozinka (opciono)";
 pub const NICKNAME: &str = "Nadimak";
 pub const CONNECT: &str = "Poveži se";
+pub const SOLO_BUTTON: &str = "Slušaj sam (bez servera)";
+pub const SOLO_ROOM_NAME: &str = "Slušaj sam";
+pub const SOLO_PILL: &str = "Lokalni režim · bez servera";
+pub const SOLO_STATUS: &str = "Slušaš sam";
+pub const SOLO_IN_ROOM: &str = "Sam u sobi · bez usklađivanja";
+pub const SOLO_SYNC_NOTE: &str =
+    "Sam si u sobi — muzika ide direktno, bez usklađivanja i čekanja. Sinhronizacija se uključuje sama čim uđe još neko.";
+pub const SOLO_RADIO_OFF: &str = "Radio: kad red stane, sam dodajem slične pesme.";
+pub const SOLO_RADIO_ON: &str = "Radio je uključen. Klik ga gasi.";
+pub const OR_DIVIDER: &str = "ili";
 pub const CANCEL: &str = "Otkaži";
 pub const FILL_ALL: &str = "Popuni adresu servera, sobu i nadimak.";
 pub const NORMALIZE: &str = "Ujednači jačinu";
@@ -112,7 +122,7 @@ pub const NICK_HINT: &str = "kako da te zovu";
 pub const NOTHING_PLAYING_TITLE: &str = "Ništa ne svira";
 pub const NOTHING_PLAYING_HINT: &str = "Potraži pesmu ili nalepi YouTube link ispod.";
 pub const PASTE_HINT: &str =
-    "Enter dodaje link ili traži · Ctrl+V bilo gde u prozoru odmah dodaje link · Razmak pušta/pauzira";
+    "Enter dodaje link ili traži · Ctrl+V dodaje link · Razmak pušta/pauzira · Strelice +/-5 s · M utišava";
 pub const SEARCH_QUEUE: &str = "Pretraži red…";
 pub const SHUFFLE: &str = "Izmešaj pesme koje tek dolaze";
 pub const SHUFFLE_STOP: &str = "Mešanje u toku — klik za prekid";
@@ -236,6 +246,11 @@ pub fn saved_to(name: &str, added: usize, no_room: usize) -> String {
 
 // Settings
 pub const SETTINGS: &str = "Podešavanja";
+pub const SETTINGS_TAB_AUDIO: &str = "Zvuk i video";
+pub const SETTINGS_TAB_ACCOUNT: &str = "YouTube nalog";
+pub const SETTINGS_TAB_SYNC: &str = "Sinhronizacija";
+pub const SETTINGS_SYNC_SOLO_NOTE: &str =
+    "U „Slušaj sam“ režimu nema sinhronizacije — ova podešavanja važe kad slušaš sa ekipom u sobi.";
 pub const CLOSE: &str = "Zatvori";
 pub const EQ_TITLE: &str = "Ekvilajzer";
 pub const EQ_HINT: &str = "Prevuci klizač · dupli klik vraća na 0 dB · menja se samo kod tebe";
@@ -274,9 +289,28 @@ pub const JS_INSTALLING: &str =
     "Preuzimam Deno (oko 40 MB), JavaScript program koji YouTube traži uz prijavu…";
 pub const JS_FAILED: &str = "Deno (JavaScript program koji YouTube traži uz prijavu) nije preuzet. Dok ga nema, pesme idu bez prijave.";
 pub const JS_MISSING: &str = "Nedostaje Deno, JavaScript program koji YouTube traži uz prijavu. Proveri internet pa probaj ponovo.";
-pub const LOGIN_CHECKING: &str = "Proveravam…";
+pub const LOGIN_CHECKING: &str = "Proveravam prijavu i Premium…";
 pub const LOGIN_OK: &str = "Prijava radi.";
+pub const LOGIN_OK_PREMIUM: &str = "Prijava radi · YouTube Premium (256 kbps)";
+pub const LOGIN_OK_STANDARD: &str = "Prijava radi · 18+ otključano (standardni zvuk)";
 pub const LOGIN_FAILED: &str = "Prijava ne radi:";
+pub const LOGIN_FIREFOX_EASY: &str = "Najlakše · bez dodatka";
+pub const WIZARD_STEP1_TITLE: &str = "1. Dodaj besplatan dodatak u browser (samo jednom)";
+pub const WIZARD_STEP1_DESC: &str =
+    "Otvori Chrome Web Store, klikni „Add“, zatim u podešavanjima dodatka uključi „Allow in Private“.";
+pub const WIZARD_OPEN_EXT: &str = "Otvori dodatak";
+pub const WIZARD_STEP2_TITLE: &str = "2. Prijavi se na YouTube u privatnom prozoru i klikni Export";
+pub const WIZARD_STEP2_DESC: &str =
+    "Prijavi se na youtube.com, klikni na dodatak pa „Export“, zatim zatvori privatni prozor. SyncTube sam hvata fajl iz Preuzimanja!";
+pub const WIZARD_OPEN_YT: &str = "Otvori YouTube privatno";
+pub const WIZARD_WATCHING: &str =
+    "Čekam izvoz iz Preuzimanja… čim klikneš Export, uvozim automatski.";
+pub const WIZARD_WATCH_START: &str = "Automatski čekaj izvoz";
+pub const WIZARD_WATCH_STOP: &str = "Zaustavi čekanje";
+pub const WIZARD_AUTO_DELETE: &str = "Automatski obriši fajl iz Preuzimanja posle uvoza";
+pub const WIZARD_DROP_HINT: &str = "Ili prevuci cookies.txt direktno u ovaj prozor.";
+pub const COOKIES_IMPORTED_DELETED: &str =
+    "Prijava je uvezena i privremeni fajl je obrisan iz Preuzimanja.";
 pub const LOGIN_NOT_SET: &str = "Nije izabran browser.";
 pub const LOGIN_UNREADABLE: &str = "Ne mogu da pročitam prijavu iz ovog browsera. Zatvori ga pa probaj ponovo, ili izaberi Firefox.";
 pub const LOGIN_SIGNED_OUT: &str =

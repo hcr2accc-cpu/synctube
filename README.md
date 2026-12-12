@@ -10,7 +10,7 @@ Slušaj YouTube muziku zajedno sa ekipom, u isto vreme. Neko ubaci link (pesmu i
 |---|---|
 | **Windows** | [synctube.exe](https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube.exe): preuzmi i pokreni. |
 | **Linux** (x86_64) | [synctube-linux-x86_64.tar.gz](https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube-linux-x86_64.tar.gz): treba ti `mpv`, vidi [LINUX.md](LINUX.md). |
-| **Android** | [synctube.apk](https://github.com/hcr2accc-cpu/synctube/releases/download/v0.8/synctube.apk) (verzija v0.8): pri instalaciji dozvoli instaliranje iz ovog izvora. |
+| **Android** | [synctube.apk](https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube.apk): pri instalaciji dozvoli instaliranje iz ovog izvora. |
 
 Spisak svih verzija i šta je novo: [Releases](https://github.com/hcr2accc-cpu/synctube/releases).
 
@@ -20,9 +20,9 @@ Spisak svih verzija i šta je novo: [Releases](https://github.com/hcr2accc-cpu/s
 2. Pri prvom pokretanju SyncTube sam preuzme ono što mu treba za zvuk (yt-dlp i mpv). To traje minut-dva, samo prvi put.
 3. Klikni **Napredno** i nalepi **adresu servera** koju si dobio od onoga ko te zove. Upisuje se samo jednom, posle je SyncTube pamti.
 4. Upiši **Sobu** (isto ime kao ostali), **Lozinku** ako soba ima lozinku, i svoj **Nadimak**.
-5. Klikni **Poveži se**.
+5. Klikni **Poveži se**. Ili klikni **Slušaj sam (bez servera)** ako želiš da slušaš muziku sam, odmah i bez povezivanja na server.
 
-Ako piše „Budim server…“, sačekaj: server spava kad ga niko ne koristi, pa prvo povezivanje traje do minut.
+Ako piše „Budim server…“, sačekaj: server spava kad ga niko ne koristi, pa prvo povezivanje traje do minut. Kad si sam u sobi, SyncTube automatski ne usklađuje zvuk — sinhronizacija kreće tek kad uđe još neko.
 
 ## Kako da pozoveš prijatelje
 
@@ -57,12 +57,11 @@ U podešavanjima (zupčanik), pod **YouTube nalog**, možeš da koristiš svoj Y
 
 Prijava ostaje samo na tvom računaru i važi samo za tebe.
 
-- **Firefox**: izaberi Firefox i prijavi se na youtube.com u njemu.
-- **Brave / Chrome / Edge**: ovi browseri na Windows-u ne daju svoju prijavu drugim programima, pa se ona uvozi iz fajla:
-  1. U browser dodaj dodatak „Get cookies.txt LOCALLY“ (Chrome Web Store).
-  2. Na stranici `brave://extensions` (ili `chrome://extensions`, `edge://extensions`) kod tog dodatka klikni **Details** i uključi **Allow in Private**.
-  3. Otvori privatni prozor (**Ctrl+Shift+N**), prijavi se na youtube.com, klikni na dodatak pa na **Export**.
-  4. Zatvori privatni prozor i u SyncTube-u klikni **Uvezi iz Preuzimanja**. Posle toga obriši izvezeni fajl iz Preuzimanja.
+- **Firefox**: izaberi Firefox i prijavi se na youtube.com u njemu (najlakše, bez dodatka).
+- **Brave / Chrome / Edge**: u podešavanjima te čeka vođeni čarobnjak u dva koraka:
+  1. Klikni **Otvori dodatak** da dodaš „Get cookies.txt LOCALLY“ i uključi **Allow in Private** (samo jednom).
+  2. Klikni **Otvori YouTube privatno**, prijavi se na youtube.com, klikni na dodatak pa na **Export** i zatvori privatni prozor. SyncTube sam hvata fajl iz Preuzimanja, uvozi prijavu, briše privremeni fajl i proverava da li je YouTube Premium aktivan.
+- **Android**: u podešavanjima klikni **Prijavi se na YouTube** — otvara se ugrađeni prozor za prijavu na YouTube Music koji se sam zatvori čim se uloguješ.
 
 Privatni prozor je važan: YouTube menja prijavu dok je browser otvoren, pa prijava izvezena iz običnog prozora brzo prestane da važi. Uvezena prijava obično traje nedeljama. Kad istekne, ostale pesme i dalje rade, a ti samo ponovi korake 3 i 4. **Proveri prijavu** kaže da li prijava radi.
 

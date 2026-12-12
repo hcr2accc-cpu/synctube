@@ -11,8 +11,8 @@ use shared::sync::{
     decide_drift, decide_drift_low, expected_position_clamped, to_server_ms, DriftAction,
 };
 use shared::{
-    ClientMsg, Member, MemberSync, PlayStatus, RadioCandidate, RadioSeed, RoomState, ServerMsg,
-    TrackInfo,
+    ClientMsg, Member, MemberSync, PlayStatus, PlaybackState, RadioCandidate, RadioSeed, RoomState,
+    ServerMsg, Track, TrackInfo,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -23,7 +23,7 @@ use crate::net::{self, NetEvent, NetHandle};
 use crate::paths::Tools;
 use crate::player::{FakePlayer, Player, PlayerEvent};
 use crate::strings;
-use crate::ytdlp::{Resolver, SearchHit, StreamInfo};
+use crate::ytdlp::{AudioQuality, LoginStatus, Resolver, SearchHit, StreamInfo};
 use shared::youtube::{parse_youtube_url, playlist_url, watch_url, YoutubeRef};
 
 /// Settings for the engine.
@@ -82,6 +82,8 @@ pub enum Command {
         password: String,
         name: String,
     },
+    /// Enter offline local solo mode (no server, no sync).
+    StartSolo,
     Leave,
     Play,
     Pause,
@@ -156,7 +158,10 @@ pub enum LoginCheck {
     #[default]
     Unknown,
     Checking,
-    Ok,
+    Ok {
+        /// `Some(true)` = YouTube Premium 256 kbps audio detected.
+        premium: Option<bool>,
+    },
     Failed(String),
 }
 
@@ -256,6 +261,8 @@ pub struct Toast {
 pub struct View {
     pub conn: ConnState,
     pub joined: bool,
+    /// Offline local solo mode (no server).
+    pub solo: bool,
     pub room: Option<RoomState>,
     pub members: Vec<Member>,
     pub me: Option<Member>,
@@ -268,6 +275,8 @@ pub struct View {
     /// The low-latency mode is on.
     pub low_latency: bool,
     pub player_pos_ms: Option<u64>,
+    /// Active stream audio quality (e.g. Premium 256 kbps AAC / Opus).
+    pub audio_quality: Option<AudioQuality>,
     pub pending_adds: Vec<PendingAdd>,
     pub search: SearchView,
     /// Shared, because the UI takes a copy of the view every frame.
@@ -291,6 +300,12 @@ pub struct View {
 }
 
 impl View {
+    /// True when listening alone: either offline local solo mode, or the sole
+    /// member in a server room (no sync/drift adjustment needed).
+    pub fn is_solo(&self) -> bool {
+        self.solo || (self.joined && self.members.len() == 1)
+    }
+
     /// This client's player as the room sees it (the sync dots).
     pub fn sync(&self) -> MemberSync {
         MemberSync {
@@ -310,6 +325,14 @@ impl View {
     pub fn position_ms(&self) -> Option<u64> {
         let room = self.room.as_ref()?;
         let track = room.current_track()?;
+        if self.solo
+            && matches!(
+                self.phase,
+                Phase::Resolving | Phase::Buffering | Phase::Waiting
+            )
+        {
+            return Some(room.playback.anchor_position_ms);
+        }
         Some(expected_position_clamped(
             &room.playback,
             self.server_now_ms(),
@@ -412,6 +435,8 @@ struct Cur {
     video_loaded: bool,
     /// Playing from the disk cache.
     local: bool,
+    /// Audio stream quality metadata (format/codec/bitrate/premium).
+    audio_quality: Option<AudioQuality>,
 }
 
 enum TaskResult {
@@ -463,7 +488,7 @@ enum TaskResult {
     /// The YouTube login check, for this browser.
     Login {
         seq: u64,
-        result: Result<(), String>,
+        result: Result<LoginStatus, String>,
     },
     /// Deno was downloaded (or not).
     Js(Result<crate::jsruntime::JsRuntime, String>),
@@ -540,6 +565,11 @@ struct Engine {
     task_rx: mpsc::UnboundedReceiver<TaskResult>,
 
     clock: ClockSync,
+    /// Offline local solo mode (no server).
+    solo: bool,
+    /// Last queue track id for which solo radio already requested a refill.
+    solo_radio_for: Option<Uuid>,
+    solo_radio_req: u64,
     room: Option<RoomState>,
     cur: Option<Cur>,
     applied_version: Option<u64>,
@@ -651,6 +681,8 @@ fn hits_to_songs(hits: Vec<SearchHit>) -> Vec<Song> {
 
 /// A radio answer being put together.
 struct RadioJob {
+    /// Offline local solo radio (append directly to local queue).
+    solo: bool,
     /// The server sent a vibe (answer with `RadioCandidates`).
     vibe_server: bool,
     avoid: HashSet<String>,
@@ -695,6 +727,9 @@ impl Engine {
             task_tx,
             task_rx,
             clock,
+            solo: false,
+            solo_radio_for: None,
+            solo_radio_req: 1_000_000,
             room: None,
             cur: None,
             applied_version: None,
@@ -798,7 +833,13 @@ impl Engine {
 
     // ----- view ---------------------------------------------------------------
 
+    /// True when listening alone: offline local solo mode or sole member in a room.
+    fn is_solo(&self) -> bool {
+        self.solo || (self.view.joined && self.view.members.len() == 1)
+    }
+
     fn publish(&mut self) {
+        self.view.solo = self.solo;
         self.view.room = self.room.clone();
         self.view.offset_ms = self.clock.offset_ms();
         self.view.rtt_ms = self.clock.rtt_ms();
@@ -806,6 +847,7 @@ impl Engine {
         self.view.phase = self.phase();
         self.view.speed = self.cur.as_ref().map_or(1.0, |c| c.speed);
         self.view.low_latency = self.cfg.low_latency;
+        self.view.audio_quality = self.cur.as_ref().and_then(|c| c.audio_quality.clone());
         self.view.shuffle_left = self.shuffle.as_ref().map(|s| s.order.len() - s.done);
         self.view.clear_left = self.clear.as_ref().map(|c| c.ids.len() - c.done);
         self.report_status();
@@ -860,7 +902,7 @@ impl Engine {
 
     /// Tells the room how this player is doing, when that changes.
     fn report_status(&mut self) {
-        if !self.status_ok || !self.view.joined {
+        if self.solo || !self.status_ok || !self.view.joined {
             return;
         }
         let mut now = self.view.sync();
@@ -926,11 +968,31 @@ impl Engine {
                 password,
                 name,
             } => self.connect(url, room, password, name).await,
+            Command::StartSolo => self.start_solo().await,
             Command::Leave => self.leave().await,
-            Command::Play => self.send(ClientMsg::Play),
-            Command::Pause => self.send(ClientMsg::Pause),
+            Command::Play => {
+                if self.solo {
+                    self.solo_play().await;
+                } else {
+                    self.send(ClientMsg::Play);
+                }
+            }
+            Command::Pause => {
+                if self.solo {
+                    self.solo_pause().await;
+                } else {
+                    self.send(ClientMsg::Pause);
+                }
+            }
             Command::TogglePlay => {
-                if self.view.is_playing() || self.room.as_ref().is_some_and(|r| r.waiting_for_ready)
+                if self.solo {
+                    if self.view.is_playing() {
+                        self.solo_pause().await;
+                    } else {
+                        self.solo_play().await;
+                    }
+                } else if self.view.is_playing()
+                    || self.room.as_ref().is_some_and(|r| r.waiting_for_ready)
                 {
                     self.send(ClientMsg::Pause)
                 } else {
@@ -939,24 +1001,88 @@ impl Engine {
             }
             Command::Next => {
                 self.count_skip();
-                self.send(ClientMsg::Next { version })
+                if self.solo {
+                    self.solo_advance().await;
+                } else {
+                    self.send(ClientMsg::Next { version });
+                }
             }
-            Command::Previous => self.send(ClientMsg::Previous { version }),
-            Command::Seek(position_ms) => self.send(ClientMsg::Seek { position_ms }),
-            Command::PlayTrack(track_id) => self.send(ClientMsg::PlayTrack { track_id }),
-            Command::Remove(track_id) => self.send(ClientMsg::Remove { track_id }),
-            Command::Move(track_id, new_index) => self.send(ClientMsg::Move {
-                track_id,
-                new_index,
-            }),
-            Command::Shuffle => self.start_shuffle(),
-            Command::ClearQueue => self.start_clear(),
-            Command::SetRadio(on) => self.send(ClientMsg::SetRadio { on }),
+            Command::Previous => {
+                if self.solo {
+                    self.solo_previous().await;
+                } else {
+                    self.send(ClientMsg::Previous { version });
+                }
+            }
+            Command::Seek(position_ms) => {
+                if self.solo {
+                    self.solo_seek(position_ms).await;
+                } else {
+                    self.send(ClientMsg::Seek { position_ms });
+                }
+            }
+            Command::PlayTrack(track_id) => {
+                if self.solo {
+                    self.solo_play_track(track_id).await;
+                } else {
+                    self.send(ClientMsg::PlayTrack { track_id });
+                }
+            }
+            Command::Remove(track_id) => {
+                if self.solo {
+                    self.solo_remove(track_id).await;
+                } else {
+                    self.send(ClientMsg::Remove { track_id });
+                }
+            }
+            Command::Move(track_id, new_index) => {
+                if self.solo {
+                    self.solo_move(track_id, new_index);
+                } else {
+                    self.send(ClientMsg::Move {
+                        track_id,
+                        new_index,
+                    });
+                }
+            }
+            Command::Shuffle => {
+                if self.solo {
+                    self.solo_shuffle();
+                } else {
+                    self.start_shuffle();
+                }
+            }
+            Command::ClearQueue => {
+                if self.solo {
+                    self.solo_clear().await;
+                } else {
+                    self.start_clear();
+                }
+            }
+            Command::SetRadio(on) => {
+                if self.solo {
+                    if let Some(r) = &mut self.room {
+                        r.radio = Some(on);
+                        r.revision += 1;
+                    }
+                    self.solo_radio_for = None;
+                    if on {
+                        self.solo_maybe_fill_radio();
+                    }
+                } else {
+                    self.send(ClientMsg::SetRadio { on });
+                }
+            }
             Command::Add(url) => match parse_youtube_url(url.trim()) {
                 None => self.toast(strings::NOT_YOUTUBE, true),
                 Some(r) => {
-                    let url = self.start_add_job(r, None);
-                    self.send(ClientMsg::Add { url });
+                    if self.solo {
+                        let req_id = self.next_add_id + 1;
+                        self.start_add_job(r, Some(req_id));
+                    } else {
+                        let url = self.start_add_job(r, None);
+                        self.send(ClientMsg::Add { url });
+                    }
                 }
             },
             Command::Search { query, playlists } => {
@@ -1072,9 +1198,22 @@ impl Engine {
                 self.playlists_changed();
             }
             Command::QueuePlaylist(id) => {
-                if let Some(p) = self.library.get(id) {
-                    self.bulk.extend(library::batches(&p.tracks));
-                    self.send_batch();
+                if let Some(p) = self.library.get(id).cloned() {
+                    if self.solo {
+                        let tracks: Vec<TrackInfo> = p
+                            .tracks
+                            .iter()
+                            .map(|s| TrackInfo {
+                                youtube_id: s.youtube_id.clone(),
+                                title: s.title.clone(),
+                                duration_ms: s.duration_ms,
+                            })
+                            .collect();
+                        self.solo_add_tracks(tracks, false).await;
+                    } else {
+                        self.bulk.extend(library::batches(&p.tracks));
+                        self.send_batch();
+                    }
                 }
             }
             Command::ShowRecs => {
@@ -1110,6 +1249,27 @@ impl Engine {
         self.ensure_player().await;
     }
 
+    async fn start_solo(&mut self) {
+        if let Some(n) = self.net.take() {
+            n.close().await;
+        }
+        self.reset_session().await;
+        self.solo = true;
+        self.view.solo = true;
+        self.view.joined = true;
+        self.view.conn = ConnState::Connected;
+        self.room = Some(RoomState {
+            name: strings::SOLO_ROOM_NAME.into(),
+            queue: Vec::new(),
+            playback: PlaybackState::default(),
+            revision: 1,
+            waiting_for_ready: false,
+            radio: Some(false),
+        });
+        tracing::info!("entered offline solo mode");
+        self.ensure_player().await;
+    }
+
     async fn leave(&mut self) {
         if let Some(n) = self.net.take() {
             n.close().await;
@@ -1119,17 +1279,337 @@ impl Engine {
     }
 
     async fn reset_session(&mut self) {
+        self.solo = false;
+        self.solo_radio_for = None;
+        self.view.solo = false;
         self.room = None;
         self.view.joined = false;
         self.view.members.clear();
         self.view.me = None;
+        self.view.audio_quality = None;
         self.adds.clear();
         self.bulk.clear();
+        self.radio_jobs.clear();
         self.shuffle = None;
         self.clear = None;
         self.clock.reset();
         self.next_ping = None;
         self.unload().await;
+    }
+
+    // ----- offline solo mode helpers --------------------------------------------
+
+    async fn solo_start_track(&mut self, idx: usize) {
+        let Some(r) = &mut self.room else { return };
+        if idx >= r.queue.len() {
+            return;
+        }
+        r.playback = PlaybackState {
+            track_index: Some(idx),
+            status: PlayStatus::Playing,
+            anchor_server_ms: local_ms(),
+            anchor_position_ms: 0,
+            version: r.playback.version + 1,
+        };
+        r.revision += 1;
+        self.reconcile().await;
+        self.solo_maybe_fill_radio();
+    }
+
+    async fn solo_play(&mut self) {
+        let Some(r) = &mut self.room else { return };
+        match r.playback.status {
+            PlayStatus::Paused if r.playback.track_index.is_some() => {
+                r.playback.status = PlayStatus::Playing;
+                r.playback.anchor_server_ms = local_ms();
+                r.playback.version += 1;
+                r.revision += 1;
+                self.reconcile().await;
+            }
+            PlayStatus::Stopped if !r.queue.is_empty() => {
+                self.solo_start_track(0).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn solo_pause(&mut self) {
+        let pos = self.position().await.map(|(p, _)| p);
+        let Some(r) = &mut self.room else { return };
+        if r.playback.status != PlayStatus::Playing {
+            return;
+        }
+        let dur = r.current_track().and_then(|t| t.duration_ms);
+        let cur_pos =
+            pos.unwrap_or_else(|| expected_position_clamped(&r.playback, local_ms(), dur));
+        r.playback.status = PlayStatus::Paused;
+        r.playback.anchor_position_ms = cur_pos;
+        r.playback.anchor_server_ms = local_ms();
+        r.playback.version += 1;
+        r.revision += 1;
+        self.reconcile().await;
+    }
+
+    async fn solo_seek(&mut self, position_ms: u64) {
+        let Some(r) = &mut self.room else { return };
+        let Some(track) = r.current_track() else {
+            return;
+        };
+        let pos = match track.duration_ms {
+            Some(d) => position_ms.min(d),
+            None => position_ms,
+        };
+        r.playback.anchor_position_ms = pos;
+        r.playback.anchor_server_ms = local_ms();
+        r.playback.version += 1;
+        r.revision += 1;
+        let active = self
+            .cur
+            .as_ref()
+            .is_some_and(|c| c.phase == CurPhase::Active);
+        if active {
+            self.applied_version = Some(r.playback.version);
+            self.seek(pos).await;
+        } else {
+            self.reconcile().await;
+        }
+    }
+
+    async fn solo_advance(&mut self) {
+        let next = self.room.as_ref().and_then(|r| {
+            let i = r.playback.track_index?;
+            (i + 1 < r.queue.len()).then_some(i + 1)
+        });
+        match next {
+            Some(i) => self.solo_start_track(i).await,
+            None => {
+                if let Some(r) = &mut self.room {
+                    r.playback = PlaybackState {
+                        track_index: None,
+                        status: PlayStatus::Stopped,
+                        anchor_server_ms: local_ms(),
+                        anchor_position_ms: 0,
+                        version: r.playback.version + 1,
+                    };
+                    r.revision += 1;
+                }
+                self.reconcile().await;
+                self.solo_maybe_fill_radio();
+            }
+        }
+    }
+
+    async fn solo_previous(&mut self) {
+        let pos = self.position().await.map(|(p, _)| p).unwrap_or(0);
+        let target = self
+            .room
+            .as_ref()
+            .and_then(|r| match r.playback.track_index {
+                Some(i) => {
+                    if pos > 3000 || i == 0 {
+                        Some(i)
+                    } else {
+                        Some(i - 1)
+                    }
+                }
+                None if !r.queue.is_empty() => Some(r.queue.len() - 1),
+                None => None,
+            });
+        if let Some(idx) = target {
+            // If restarting the same track, seek to 0 directly.
+            let same = self
+                .room
+                .as_ref()
+                .is_some_and(|r| r.playback.track_index == Some(idx));
+            if same {
+                self.solo_seek(0).await;
+                if self
+                    .room
+                    .as_ref()
+                    .is_some_and(|r| r.playback.status != PlayStatus::Playing)
+                {
+                    self.solo_play().await;
+                }
+            } else {
+                self.solo_start_track(idx).await;
+            }
+        }
+    }
+
+    async fn solo_play_track(&mut self, track_id: Uuid) {
+        let idx = self
+            .room
+            .as_ref()
+            .and_then(|r| r.queue.iter().position(|t| t.id == track_id));
+        if let Some(idx) = idx {
+            self.solo_start_track(idx).await;
+        }
+    }
+
+    async fn solo_remove(&mut self, track_id: Uuid) {
+        let Some(r) = &mut self.room else { return };
+        let Some(idx) = r.queue.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        r.queue.remove(idx);
+        r.revision += 1;
+        match r.playback.track_index {
+            Some(cur) if idx < cur => {
+                r.playback.track_index = Some(cur - 1);
+            }
+            Some(cur) if idx == cur => {
+                if idx < r.queue.len() {
+                    self.solo_start_track(idx).await;
+                } else {
+                    r.playback = PlaybackState {
+                        track_index: None,
+                        status: PlayStatus::Stopped,
+                        anchor_server_ms: local_ms(),
+                        anchor_position_ms: 0,
+                        version: r.playback.version + 1,
+                    };
+                    self.reconcile().await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn solo_move(&mut self, track_id: Uuid, new_index: usize) {
+        let Some(r) = &mut self.room else { return };
+        let Some(idx) = r.queue.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        let new_index = new_index.min(r.queue.len() - 1);
+        if idx == new_index {
+            return;
+        }
+        let current_id = r
+            .playback
+            .track_index
+            .and_then(|i| r.queue.get(i))
+            .map(|t| t.id);
+        let t = r.queue.remove(idx);
+        r.queue.insert(new_index, t);
+        if let Some(cid) = current_id {
+            r.playback.track_index = r.queue.iter().position(|t| t.id == cid);
+        }
+        r.revision += 1;
+    }
+
+    fn solo_shuffle(&mut self) {
+        let Some(r) = &mut self.room else { return };
+        let from = r.playback.track_index.map_or(0, |i| i + 1);
+        let rest = &mut r.queue[from..];
+        if rest.len() < 2 {
+            return;
+        }
+        for i in (1..rest.len()).rev() {
+            let j = (Uuid::new_v4().as_u128() % (i as u128 + 1)) as usize;
+            rest.swap(i, j);
+        }
+        r.revision += 1;
+        self.toast(strings::SHUFFLED, false);
+    }
+
+    async fn solo_clear(&mut self) {
+        if let Some(r) = &mut self.room {
+            if r.queue.is_empty() {
+                return;
+            }
+            r.queue.clear();
+            r.playback = PlaybackState {
+                track_index: None,
+                status: PlayStatus::Stopped,
+                anchor_server_ms: local_ms(),
+                anchor_position_ms: 0,
+                version: r.playback.version + 1,
+            };
+            r.revision += 1;
+        }
+        self.solo_radio_for = None;
+        self.unload().await;
+        self.toast(strings::QUEUE_CLEARED, false);
+    }
+
+    async fn solo_add_tracks(&mut self, tracks: Vec<TrackInfo>, from_radio: bool) {
+        let Some(r) = &mut self.room else { return };
+        let left = shared::limits::MAX_QUEUE.saturating_sub(r.queue.len());
+        let added_by = if from_radio {
+            "Radio".to_string()
+        } else {
+            String::new()
+        };
+        let new: Vec<Track> = tracks
+            .into_iter()
+            .filter(|t| shared::youtube::is_valid_video_id(&t.youtube_id))
+            .take(left)
+            .map(|t| Track {
+                id: Uuid::new_v4(),
+                youtube_id: t.youtube_id,
+                title: t.title,
+                duration_ms: t.duration_ms,
+                added_by: added_by.clone(),
+            })
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let first_new = r.queue.len();
+        let was_stopped = r.playback.status == PlayStatus::Stopped;
+        r.queue.extend(new);
+        r.revision += 1;
+        if was_stopped {
+            self.solo_start_track(first_new).await;
+        }
+    }
+
+    fn solo_set_duration(&mut self, youtube_id: &str, duration_ms: u64) {
+        let Some(r) = &mut self.room else { return };
+        let mut changed = false;
+        for t in r
+            .queue
+            .iter_mut()
+            .filter(|t| t.youtube_id == youtube_id && t.duration_ms.is_none())
+        {
+            t.duration_ms = Some(duration_ms);
+            changed = true;
+        }
+        if changed {
+            r.revision += 1;
+            self.library.learn_durations(&r.queue);
+            self.playlists_changed();
+        }
+    }
+
+    fn solo_maybe_fill_radio(&mut self) {
+        let Some(r) = &self.room else { return };
+        if !self.solo || r.radio != Some(true) || r.queue.len() >= shared::limits::MAX_QUEUE {
+            return;
+        }
+        let Some(last) = r.queue.last().map(|t| t.id) else {
+            return;
+        };
+        let at_end = match r.playback.track_index {
+            Some(i) => i + 1 >= r.queue.len(),
+            None => r.playback.status == PlayStatus::Stopped,
+        };
+        if !at_end || self.solo_radio_for == Some(last) {
+            return;
+        }
+        self.solo_radio_for = Some(last);
+        let seeds: Vec<String> = r
+            .queue
+            .iter()
+            .rev()
+            .take(RADIO_VIBE_MIXES)
+            .rev()
+            .map(|t| t.youtube_id.clone())
+            .collect();
+        let avoid: Vec<String> = r.queue.iter().map(|t| t.youtube_id.clone()).collect();
+        self.solo_radio_req += 1;
+        let req_id = self.solo_radio_req;
+        self.start_radio_inner(req_id, seeds, vec![], avoid, true);
     }
 
     async fn shutdown(&mut self) {
@@ -1221,7 +1701,42 @@ impl Engine {
                 self.room = Some(room_state);
                 self.reconcile().await;
             }
-            ServerMsg::Members { list } => self.view.members = list,
+            ServerMsg::Members { list } => {
+                let was_solo = self.is_solo();
+                self.view.members = list;
+                let now_solo = self.is_solo();
+                if now_solo && !was_solo {
+                    // Entered auto-solo: stop all sync/drift adjustments.
+                    self.next_drift = None;
+                    self.unpause_at = None;
+                    self.view.drift_ms = None;
+                    self.set_speed(1.0).await;
+                    let playing = self
+                        .room
+                        .as_ref()
+                        .is_some_and(|r| r.playback.status == PlayStatus::Playing);
+                    let paused_active = self
+                        .cur
+                        .as_ref()
+                        .is_some_and(|c| c.phase == CurPhase::Active && c.paused);
+                    if playing && paused_active {
+                        self.unpause_now().await;
+                    }
+                } else if !now_solo && was_solo {
+                    // Someone else joined: resume group sync cleanly.
+                    let playing = self
+                        .room
+                        .as_ref()
+                        .is_some_and(|r| r.playback.status == PlayStatus::Playing);
+                    let active = self
+                        .cur
+                        .as_ref()
+                        .is_some_and(|c| c.phase == CurPhase::Active);
+                    if playing && active {
+                        self.align_playing().await;
+                    }
+                }
+            }
             ServerMsg::Pong {
                 client_ms,
                 server_ms,
@@ -1242,7 +1757,7 @@ impl Engine {
                 {
                     Some(i) => {
                         self.adds[i].request_id = Some(request_id);
-                        self.try_finish_add(i);
+                        self.try_finish_add(i).await;
                     }
                     None => match parse_youtube_url(&url) {
                         Some(r) => {
@@ -1392,7 +1907,9 @@ impl Engine {
                 // checked a login that was replaced since).
                 if seq == self.login_seq {
                     self.view.login = match result {
-                        Ok(()) => LoginCheck::Ok,
+                        Ok(status) => LoginCheck::Ok {
+                            premium: status.premium,
+                        },
                         Err(e) => {
                             tracing::warn!("YouTube login check failed: {e}");
                             LoginCheck::Failed(e)
@@ -1403,17 +1920,23 @@ impl Engine {
             TaskResult::Meta { job, result, quick } => {
                 if let Some(i) = self.adds.iter().position(|j| j.id == job) {
                     self.adds[i].result = Some((result, quick));
-                    self.try_finish_add(i);
+                    self.try_finish_add(i).await;
                 }
             }
             TaskResult::Duration { youtube_id, result } => match result {
                 Ok(StreamInfo {
                     duration_ms: Some(d),
                     ..
-                }) => self.send(ClientMsg::Duration {
-                    youtube_id,
-                    duration_ms: d,
-                }),
+                }) => {
+                    if self.solo {
+                        self.solo_set_duration(&youtube_id, d);
+                    } else {
+                        self.send(ClientMsg::Duration {
+                            youtube_id,
+                            duration_ms: d,
+                        });
+                    }
+                }
                 Ok(_) => {}
                 Err(e) => tracing::debug!(youtube_id, "duration lookup failed: {e}"),
             },
@@ -1462,7 +1985,7 @@ impl Engine {
             TaskResult::Radio {
                 request_id,
                 fetched,
-            } => self.on_radio(request_id, fetched),
+            } => self.on_radio(request_id, fetched).await,
             TaskResult::Loudness { youtube_id, result } => {
                 self.measuring.remove(&youtube_id);
                 if self.measuring_ahead.as_deref() == Some(youtube_id.as_str()) {
@@ -1909,6 +2432,11 @@ impl Engine {
                 if cur.entry != entry || cur.phase != CurPhase::Active {
                     return;
                 }
+                if self.solo {
+                    self.next_drift = None;
+                    self.solo_advance().await;
+                    return;
+                }
                 if let Some(v) = self.room.as_ref().map(|r| r.playback.version) {
                     if self.ended_sent != Some(v) {
                         self.ended_sent = Some(v);
@@ -1978,6 +2506,10 @@ impl Engine {
         if let Some(c) = &mut self.cur {
             c.phase = CurPhase::Failed;
         }
+        if self.solo {
+            Box::pin(self.solo_advance()).await;
+            return;
+        }
         if let Some(v) = self.room.as_ref().map(|r| r.playback.version) {
             if self.ended_sent != Some(v) {
                 self.ended_sent = Some(v);
@@ -2032,8 +2564,8 @@ impl Engine {
     }
 
     /// Sends `AddResolved` once both the server's request id and the
-    /// metadata are known.
-    fn try_finish_add(&mut self, i: usize) {
+    /// metadata are known (or adds directly to the local queue in solo mode).
+    async fn try_finish_add(&mut self, i: usize) {
         let job = &self.adds[i];
         let (Some(request_id), Some(_)) = (job.request_id, &job.result) else {
             return;
@@ -2056,7 +2588,11 @@ impl Engine {
                         });
                     }
                 }
-                self.send(ClientMsg::AddResolved { request_id, tracks });
+                if self.solo {
+                    self.solo_add_tracks(tracks, false).await;
+                } else {
+                    self.send(ClientMsg::AddResolved { request_id, tracks });
+                }
             }
             Err(e) => self.toast(format!("{} {e}", strings::RESOLVE_FAILED), true),
         }
@@ -2290,6 +2826,17 @@ impl Engine {
         vibe: Vec<RadioSeed>,
         avoid: Vec<String>,
     ) {
+        self.start_radio_inner(request_id, seeds, vibe, avoid, false);
+    }
+
+    fn start_radio_inner(
+        &mut self,
+        request_id: u64,
+        seeds: Vec<String>,
+        vibe: Vec<RadioSeed>,
+        avoid: Vec<String>,
+        solo: bool,
+    ) {
         let now = library::unix_now();
         let vibe_server = !vibe.is_empty();
         let vibe: Vec<(f64, String)> = if vibe_server {
@@ -2330,6 +2877,7 @@ impl Engine {
                 .collect()
         };
         let job = RadioJob {
+            solo,
             vibe_server,
             avoid,
             vibe: with_cache(vibe),
@@ -2381,8 +2929,8 @@ impl Engine {
         });
     }
 
-    /// The mixes are in: rank and answer the server.
-    fn on_radio(&mut self, request_id: u64, fetched: Vec<(String, Option<Vec<Song>>)>) {
+    /// The mixes are in: rank and answer the server (or add locally in solo mode).
+    async fn on_radio(&mut self, request_id: u64, fetched: Vec<(String, Option<Vec<Song>>)>) {
         let Some(mut job) = self.radio_jobs.remove(&request_id) else {
             return;
         };
@@ -2414,11 +2962,27 @@ impl Engine {
         let ranked = self.library.radio_rank(&vibe, &personal, &job.avoid, now);
         tracing::info!(
             request_id,
+            solo = job.solo,
             mixes = vibe.len(),
             own = personal.len(),
             songs = ranked.len(),
             "radio answer"
         );
+        if job.solo {
+            if self.solo && self.room.as_ref().is_some_and(|r| r.radio == Some(true)) {
+                let tracks: Vec<TrackInfo> = ranked
+                    .into_iter()
+                    .take(RADIO_BATCH)
+                    .map(|(s, _)| TrackInfo {
+                        youtube_id: s.youtube_id,
+                        title: s.title,
+                        duration_ms: s.duration_ms,
+                    })
+                    .collect();
+                self.solo_add_tracks(tracks, true).await;
+            }
+            return;
+        }
         if job.vibe_server {
             let songs = ranked
                 .into_iter()
@@ -2499,14 +3063,19 @@ impl Engine {
         let url = match result {
             Ok(info) => {
                 cur.video_url = info.video_url.clone();
+                cur.audio_quality = info.audio_quality.clone();
                 if let (None, Some(d)) = (cur.duration_ms, info.duration_ms) {
                     // Track was quick-added without a duration: tell everyone.
                     cur.duration_ms = Some(d);
                     let youtube_id = cur.youtube_id.clone();
-                    self.send(ClientMsg::Duration {
-                        youtube_id,
-                        duration_ms: d,
-                    });
+                    if self.solo {
+                        self.solo_set_duration(&youtube_id, d);
+                    } else {
+                        self.send(ClientMsg::Duration {
+                            youtube_id,
+                            duration_ms: d,
+                        });
+                    }
                 }
                 info.url
             }
@@ -2534,12 +3103,16 @@ impl Engine {
             return;
         };
         let pb = &room.playback;
-        let start = match pb.status {
-            PlayStatus::Playing if self.server_now() >= pb.anchor_server_ms => {
-                // Late joiner: aim where the timeline will be once loaded.
-                pb.position_at(self.server_now()) + comp
+        let start = if self.solo {
+            pb.anchor_position_ms
+        } else {
+            match pb.status {
+                PlayStatus::Playing if self.server_now() >= pb.anchor_server_ms => {
+                    // Late joiner: aim where the timeline will be once loaded.
+                    pb.position_at(self.server_now()) + comp
+                }
+                _ => pb.anchor_position_ms,
             }
-            _ => pb.anchor_position_ms,
         };
         let duration = self.cur.as_ref().and_then(|c| c.duration_ms);
         let start = match duration {
@@ -2701,6 +3274,7 @@ impl Engine {
                 video_url: None,
                 video_loaded: false,
                 local: false,
+                audio_quality: None,
             });
             let on_disk = self
                 .cache
@@ -2756,7 +3330,29 @@ impl Engine {
 
     /// Gets the player to play in sync with the timeline: waits (paused) if
     /// it is ahead, unpauses if slightly behind, seeks if far off.
+    /// When alone (offline solo or sole member in a room), plays immediately
+    /// without waiting or drift correction.
     async fn align_playing(&mut self) {
+        if self.is_solo() {
+            if self.solo {
+                if let (Some(pb), Some((pos, _))) = (
+                    self.room.as_ref().map(|r| r.playback.clone()),
+                    self.position().await,
+                ) {
+                    if self.cur.as_ref().is_none_or(|c| c.paused)
+                        && pos.abs_diff(pb.anchor_position_ms) > 1500
+                        && self.align_attempts == 0
+                    {
+                        self.align_attempts = 1;
+                        self.seek(pb.anchor_position_ms).await;
+                        return;
+                    }
+                }
+            }
+            self.set_speed(1.0).await;
+            self.unpause_now().await;
+            return;
+        }
         let Some(room) = self.room.clone() else {
             return;
         };
@@ -2829,8 +3425,19 @@ impl Engine {
             .as_ref()
             .is_some_and(|c| c.phase == CurPhase::Active);
         if playing && active {
+            if self.solo {
+                let pos = self.position().await.map(|(p, _)| p);
+                if let Some(r) = &mut self.room {
+                    if let Some(p) = pos {
+                        r.playback.anchor_position_ms = p;
+                    }
+                    r.playback.anchor_server_ms = local_ms();
+                }
+            }
             self.set_paused(false).await;
-            self.schedule_drift();
+            if !self.is_solo() {
+                self.schedule_drift();
+            }
         }
     }
 
@@ -2852,6 +3459,9 @@ impl Engine {
 
     async fn drift_check(&mut self) {
         self.next_drift = None;
+        if self.is_solo() {
+            return;
+        }
         let Some(room) = self.room.clone() else {
             return;
         };

@@ -44,6 +44,46 @@ const FORMAT: &str = concat!(
     "141/ba[ext=webm]/ba"
 );
 
+/// Details about the selected audio stream (for display in the player).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioQuality {
+    pub format_id: String,
+    pub codec: String,
+    pub abr_kbps: Option<u32>,
+    /// True when YouTube served a Premium high-bitrate stream (256 kbps AAC/Opus).
+    pub premium: bool,
+}
+
+impl AudioQuality {
+    pub fn label(&self) -> String {
+        if self.premium {
+            match self.abr_kbps {
+                Some(k) => format!("Premium · {k} kbps"),
+                None => "Premium · 256 kbps".into(),
+            }
+        } else {
+            let codec = match self.codec.as_str() {
+                c if c.starts_with("opus") => "Opus",
+                c if c.starts_with("mp4a") => "AAC",
+                "" => "Audio",
+                c => c,
+            };
+            match self.abr_kbps {
+                Some(k) => format!("{codec} · {k} kbps"),
+                None => codec.into(),
+            }
+        }
+    }
+}
+
+/// Result of checking the YouTube login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginStatus {
+    /// `Some(true)` = Premium 256 kbps audio detected; `Some(false)` = standard account;
+    /// `None` = login works, Premium could not be probed.
+    pub premium: Option<bool>,
+}
+
 /// A resolved audio stream.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamInfo {
@@ -52,6 +92,8 @@ pub struct StreamInfo {
     pub duration_ms: Option<u64>,
     /// The matching video-only stream, for video mode.
     pub video_url: Option<String>,
+    /// Audio quality metadata for display (e.g. Premium 256 kbps / Opus 130 kbps).
+    pub audio_quality: Option<AudioQuality>,
 }
 
 /// One YouTube search result: a video, or a playlist.
@@ -188,9 +230,10 @@ impl Resolver {
     }
 
     /// Checks that the browser login works: reads the user's watch history
-    /// (`:ythistory`), which yt-dlp refuses without a signed-in account.
+    /// (`:ythistory`), which yt-dlp refuses without a signed-in account, and
+    /// probes whether YouTube Premium audio (256 kbps, format 141/774) is offered.
     /// The error is explained in plain words.
-    pub async fn check_login(&self) -> Result<(), String> {
+    pub async fn check_login(&self) -> Result<LoginStatus, String> {
         let Some(source) = self.login_browser() else {
             return Err(strings::LOGIN_NOT_SET.into());
         };
@@ -198,24 +241,71 @@ impl Resolver {
         if file && !crate::cookies::imported() {
             return Err(strings::COOKIES_NOT_IMPORTED.into());
         }
-        if self.js_runtime().is_none() && !self.fake {
+        if self.fake {
+            return Ok(LoginStatus {
+                premium: Some(true),
+            });
+        }
+        if self.js_runtime().is_none() {
             return Err(strings::JS_MISSING.into());
         }
-        self.run_login(
-            &[
-                "--flat-playlist",
-                "-J",
-                "--no-warnings",
-                "--playlist-end",
-                "1",
-                ":ythistory",
-            ],
-            SEARCH_TIMEOUT,
-            Login::Required,
-        )
-        .await
-        .map(|_| ())
-        .map_err(|e| explain_login_error(&e, file))
+        let history_json = self
+            .run_login(
+                &[
+                    "--flat-playlist",
+                    "-J",
+                    "--no-warnings",
+                    "--playlist-end",
+                    "1",
+                    ":ythistory",
+                ],
+                SEARCH_TIMEOUT,
+                Login::Required,
+            )
+            .await
+            .map_err(|e| explain_login_error(&e, file))?;
+
+        // Probe whether YouTube Premium high-bitrate audio (format 141 / 774)
+        // is offered on a universal official music video (fallback: first history entry).
+        let probe_id = serde_json::from_str::<Value>(&history_json)
+            .ok()
+            .and_then(|v| {
+                v.get("entries")?
+                    .as_array()?
+                    .first()?
+                    .get("id")?
+                    .as_str()
+                    .filter(|id| shared::youtube::is_valid_video_id(id))
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "dQw4w9WgXcQ".to_string());
+
+        let probe = self
+            .run_login(
+                &[
+                    "-J",
+                    "--no-playlist",
+                    "--no-warnings",
+                    &watch_url(&probe_id),
+                ],
+                Duration::from_secs(20),
+                Login::Required,
+            )
+            .await;
+
+        let premium = probe.ok().and_then(|out| {
+            let v: Value = serde_json::from_str(&out).ok()?;
+            let formats = v.get("formats")?.as_array()?;
+            let has_premium = formats.iter().any(|f| {
+                matches!(
+                    f.get("format_id").and_then(Value::as_str),
+                    Some("141" | "774")
+                )
+            });
+            Some(has_premium)
+        });
+
+        Ok(LoginStatus { premium })
     }
 
     /// Drops a cached URL (e.g. after mpv failed to play it).
@@ -348,6 +438,12 @@ impl Resolver {
                 url: format!("fake://{id}"),
                 duration_ms: None,
                 video_url: None,
+                audio_quality: Some(AudioQuality {
+                    format_id: "251".into(),
+                    codec: "opus".into(),
+                    abr_kbps: Some(130),
+                    premium: false,
+                }),
             });
         }
         // One `-J` run yields the stream URLs and the duration.
@@ -824,11 +920,11 @@ pub fn parse_stream_info(v: &Value) -> Option<StreamInfo> {
     };
     let codec = |f: &Value, k: &str| f.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let pair = v.get("requested_formats").and_then(Value::as_array);
-    let audio = pair.and_then(|p| {
+    let audio_fmt = pair.and_then(|p| {
         p.iter()
             .find(|f| codec(f, "vcodec") == "none" && codec(f, "acodec") != "none")
-            .and_then(http)
     });
+    let audio = audio_fmt.and_then(http);
     let video_url = pair.and_then(|p| {
         p.iter()
             .find(|f| {
@@ -836,11 +932,44 @@ pub fn parse_stream_info(v: &Value) -> Option<StreamInfo> {
             })
             .and_then(http)
     });
+    let quality_src = audio_fmt.unwrap_or(v);
+    let audio_quality = parse_audio_quality(quality_src);
     let url = audio.or_else(|| http(v))?;
     Some(StreamInfo {
         url,
         duration_ms: duration_ms(v),
         video_url,
+        audio_quality,
+    })
+}
+
+fn parse_audio_quality(f: &Value) -> Option<AudioQuality> {
+    let format_id = f
+        .get("format_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let codec = f
+        .get("acodec")
+        .and_then(Value::as_str)
+        .filter(|c| !matches!(*c, "" | "none"))
+        .unwrap_or("")
+        .to_string();
+    let abr_kbps = f
+        .get("abr")
+        .or_else(|| f.get("tbr"))
+        .and_then(Value::as_f64)
+        .filter(|b| *b > 0.0)
+        .map(|b| b.round() as u32);
+    let premium = matches!(format_id.as_str(), "141" | "774");
+    if format_id.is_empty() && codec.is_empty() && abr_kbps.is_none() {
+        return None;
+    }
+    Some(AudioQuality {
+        format_id,
+        codec,
+        abr_kbps,
+        premium,
     })
 }
 
@@ -1070,6 +1199,7 @@ mod tests {
             url: "https://x".into(),
             duration_ms: None,
             video_url: None,
+            audio_quality: None,
         };
         r.inner
             .lock()
@@ -1190,9 +1320,9 @@ mod tests {
         let v: Value = serde_json::from_str(r#"{"id":"dQw4w9WgXcQ"}"#).unwrap();
         assert!(parse_stream_info(&v).is_none());
         let v: Value = serde_json::from_str(
-            r#"{"id":"dQw4w9WgXcQ","duration":213,"format_id":"137+251","requested_formats":[
+            r#"{"id":"dQw4w9WgXcQ","duration":213,"format_id":"137+141","requested_formats":[
                 {"format_id":"137","vcodec":"avc1.640028","acodec":"none","url":"https://v.googlevideo.com/video"},
-                {"format_id":"251","vcodec":"none","acodec":"opus","url":"https://v.googlevideo.com/audio"}]}"#,
+                {"format_id":"141","vcodec":"none","acodec":"mp4a.40.2","abr":256.2,"url":"https://v.googlevideo.com/audio"}]}"#,
         )
         .unwrap();
         let s = parse_stream_info(&v).unwrap();
@@ -1201,5 +1331,8 @@ mod tests {
             s.video_url.as_deref(),
             Some("https://v.googlevideo.com/video")
         );
+        let q = s.audio_quality.unwrap();
+        assert!(q.premium);
+        assert_eq!(q.label(), "Premium · 256 kbps");
     }
 }

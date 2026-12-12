@@ -38,6 +38,46 @@ class Prefs(context: Context) {
         get() = p.getBoolean("normalize", true)
         set(v) = p.edit().putBoolean("normalize", v).apply()
 
+    // YouTube account login (stored only on this device).
+    var ytCookie: String
+        get() = p.getString("yt_cookie", "") ?: ""
+        set(v) = p.edit().putString("yt_cookie", v).apply()
+
+    var ytVisitorData: String
+        get() = p.getString("yt_visitor", "") ?: ""
+        set(v) = p.edit().putString("yt_visitor", v).apply()
+
+    var ytAccountName: String
+        get() = p.getString("yt_account", "") ?: ""
+        set(v) = p.edit().putString("yt_account", v).apply()
+
+    var ytPremium: Boolean
+        get() = p.getBoolean("yt_premium", false)
+        set(v) = p.edit().putBoolean("yt_premium", v).apply()
+
+    fun loadYouTubeCredentials(): YouTubeCredentials? {
+        val raw = ytCookie
+        if (raw.isBlank()) return null
+        return YouTubeAuth.extractCredentials(raw, ytVisitorData, ytAccountName)
+    }
+
+    fun saveYouTubeCredentials(creds: YouTubeCredentials) {
+        p.edit()
+            .putString("yt_cookie", creds.cookie)
+            .putString("yt_visitor", creds.visitorData ?: "")
+            .putString("yt_account", creds.accountName ?: "")
+            .apply()
+    }
+
+    fun clearYouTubeLogin() {
+        p.edit()
+            .remove("yt_cookie")
+            .remove("yt_visitor")
+            .remove("yt_account")
+            .remove("yt_premium")
+            .apply()
+    }
+
     /** Measured songs (youtube id -> loudness), so each is scanned only once. */
     fun loadLoudness(): LinkedHashMap<String, LoudnessInfo> {
         val m = LinkedHashMap<String, LoudnessInfo>()

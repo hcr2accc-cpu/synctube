@@ -24,6 +24,13 @@ use crate::strings;
 /// Login source id (next to the browser names) for the imported file.
 pub const FILE_LOGIN: &str = "file";
 
+/// Chrome Web Store page for the recommended open-source cookie exporter.
+pub const EXTENSION_URL: &str =
+    "https://chromewebstore.google.com/detail/get-cookies-txt-locally/cclelndahbckbenkjhflpdbgdldlbecc";
+
+/// YouTube home page (used by the guided login wizard).
+pub const YOUTUBE_URL: &str = "https://www.youtube.com";
+
 /// Cookies that only a signed-in YouTube/Google session has.
 const LOGIN_COOKIES: &[&str] = &[
     "SAPISID",
@@ -178,11 +185,11 @@ pub fn downloads_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Downloads"))
 }
 
-/// Imports the newest cookies export (`*cookies*.txt`) from `dir`. Older
-/// exports are not tried: they may hold an expired login.
-pub fn import_newest(dir: &Path) -> Result<usize, String> {
-    let files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
-        .map_err(|_| strings::COOKIES_NOT_FOUND.to_string())?
+/// Finds the newest cookies export (`*cookies*.txt`) in `dir`, along with its
+/// last-modified timestamp.
+pub fn newest_export(dir: &Path) -> Option<(SystemTime, PathBuf)> {
+    std::fs::read_dir(dir)
+        .ok()?
         .filter_map(Result::ok)
         .filter(|e| {
             let name = e.file_name().to_string_lossy().to_lowercase();
@@ -193,12 +200,117 @@ pub fn import_newest(dir: &Path) -> Result<usize, String> {
             m.is_file()
                 .then(|| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), e.path()))
         })
-        .collect();
-    let newest = files
-        .into_iter()
         .max_by_key(|f| f.0)
-        .ok_or_else(|| strings::COOKIES_NOT_FOUND.to_string())?;
-    import(&newest.1)
+}
+
+/// Imports the newest cookies export (`*cookies*.txt`) from `dir`. Older
+/// exports are not tried: they may hold an expired login.
+pub fn import_newest(dir: &Path) -> Result<usize, String> {
+    import_newest_opt_delete(dir, false)
+}
+
+/// Like [`import_newest`], optionally deleting the source file from `dir`
+/// once the YouTube cookies are safely imported.
+pub fn import_newest_opt_delete(dir: &Path, delete_src: bool) -> Result<usize, String> {
+    let newest = newest_export(dir).ok_or_else(|| strings::COOKIES_NOT_FOUND.to_string())?;
+    import_and_maybe_delete(&newest.1, delete_src)
+}
+
+/// Imports a cookies export and optionally removes the source file on success.
+pub fn import_and_maybe_delete(src: &Path, delete_src: bool) -> Result<usize, String> {
+    let count = import(src)?;
+    if delete_src && src != stored_path() {
+        let _ = std::fs::remove_file(src);
+    }
+    Ok(count)
+}
+
+/// Whether Firefox has a profile directory on this computer (so the UI can
+/// recommend Firefox as a one-click login source).
+pub fn has_firefox_profile() -> bool {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(|d| {
+                PathBuf::from(d)
+                    .join("Mozilla")
+                    .join("Firefox")
+                    .join("Profiles")
+            })
+            .is_some_and(|p| p.is_dir())
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(".mozilla").join("firefox"))
+            .is_some_and(|p| p.is_dir())
+    }
+}
+
+/// Tries to open YouTube directly in an installed Chromium browser's private /
+/// incognito window so the user doesn't have to remember Ctrl+Shift+N.
+/// Returns `true` if a private window was launched.
+pub fn open_private_youtube() -> bool {
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let pf = std::env::var_os("PROGRAMFILES").map(PathBuf::from);
+        let pf86 = std::env::var_os("PROGRAMFILES(X86)").map(PathBuf::from);
+        let candidates: [(&str, &str, &str); 4] = [
+            (
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+                "--incognito",
+                "Brave",
+            ),
+            (
+                r"Google\Chrome\Application\chrome.exe",
+                "--incognito",
+                "Chrome",
+            ),
+            (
+                r"Microsoft\Edge\Application\msedge.exe",
+                "--inprivate",
+                "Edge",
+            ),
+            (r"Vivaldi\Application\vivaldi.exe", "--incognito", "Vivaldi"),
+        ];
+        for (rel, flag, _name) in candidates {
+            for root in [&local, &pf, &pf86].into_iter().flatten() {
+                let exe = root.join(rel);
+                if exe.is_file() {
+                    if std::process::Command::new(&exe)
+                        .args([flag, YOUTUBE_URL])
+                        .spawn()
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        for (bin, flag) in [
+            ("brave-browser", "--incognito"),
+            ("brave", "--incognito"),
+            ("google-chrome", "--incognito"),
+            ("google-chrome-stable", "--incognito"),
+            ("chromium", "--incognito"),
+            ("microsoft-edge", "--inprivate"),
+            ("vivaldi", "--incognito"),
+        ] {
+            if std::process::Command::new(bin)
+                .args([flag, YOUTUBE_URL])
+                .spawn()
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Imports a cookies export: keeps only its YouTube cookies (an export of

@@ -297,7 +297,7 @@ impl Room {
         let now = Instant::now();
         if self.barrier.as_ref().is_some_and(|b| now >= b.deadline) {
             tracing::debug!(room = %self.name, "ready barrier timed out");
-            self.go_playing(self.cfg().start_lead_ms);
+            self.go_playing(self.start_lead_ms());
         }
         if self.radio_round.as_ref().is_some_and(|r| now >= r.deadline) {
             tracing::debug!(room = %self.name, "radio round timed out");
@@ -306,6 +306,24 @@ impl Room {
         if self.auto_advance_at_ms().is_some_and(|t| now_ms() >= t) {
             tracing::debug!(room = %self.name, "auto-advance on server timeline");
             self.advance();
+        }
+    }
+
+    /// Lead time before starting playback: 0 ms when alone in the room so
+    /// solo playback starts immediately with no sync wait.
+    fn start_lead_ms(&self) -> u64 {
+        if self.members.len() <= 1 {
+            0
+        } else {
+            self.cfg().start_lead_ms
+        }
+    }
+
+    fn resume_lead_ms(&self) -> u64 {
+        if self.members.len() <= 1 {
+            0
+        } else {
+            self.cfg().resume_lead_ms
         }
     }
 
@@ -398,7 +416,7 @@ impl Room {
             None => false,
         };
         if done {
-            self.go_playing(self.cfg().start_lead_ms);
+            self.go_playing(self.start_lead_ms());
         }
     }
 
@@ -556,7 +574,7 @@ impl Room {
             ClientMsg::Play => match self.playback.status {
                 PlayStatus::Paused if self.barrier.is_none() => {
                     if self.playback.track_index.is_some() {
-                        self.go_playing(self.cfg().resume_lead_ms);
+                        self.go_playing(self.resume_lead_ms());
                     }
                 }
                 PlayStatus::Stopped if !self.queue.is_empty() => self.start_track(0),
