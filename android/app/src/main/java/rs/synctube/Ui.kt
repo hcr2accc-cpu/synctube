@@ -4,6 +4,7 @@ package rs.synctube
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -27,6 +28,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +67,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -76,12 +80,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -124,6 +132,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,6 +145,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.viewinterop.AndroidView
@@ -150,6 +162,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -252,7 +265,7 @@ fun AppRoot(engine: Engine, shared: String?, onSharedTaken: () -> Unit) {
             Toasts(
                 engine,
                 s.toasts,
-                Modifier.align(Alignment.BottomCenter).padding(bottom = if (s.room != null) 76.dp else 0.dp),
+                Modifier.align(Alignment.BottomCenter).padding(bottom = if (s.room != null) 114.dp else 0.dp),
             )
         }
     }
@@ -632,7 +645,7 @@ internal fun RoomScreen(
     LazyColumn(
         Modifier.fillMaxSize().queueDrag(drag, haptics),
         state = list,
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "top") {
@@ -741,6 +754,11 @@ private fun TopBar(
                 MenuItem(if (s.shuffleLeft != null) "${S.SHUFFLE} (${s.shuffleLeft})" else S.SHUFFLE, Icons.Rounded.Shuffle) {
                     menu = false; engine.shuffleUpcoming()
                 }
+                if (room.queue.isNotEmpty()) {
+                    MenuItem(S.DOWNLOAD_QUEUE, Icons.Rounded.Download) {
+                        menu = false; engine.downloadQueue()
+                    }
+                }
                 MenuItem(if (s.clearLeft != null) "${S.CLEAR_QUEUE} (${s.clearLeft})" else S.CLEAR_QUEUE, Icons.Rounded.DeleteSweep, Pal.BAD) {
                     menu = false
                     if (s.clearLeft != null) engine.clearQueue() else onClear()
@@ -754,9 +772,28 @@ private fun TopBar(
 }
 
 @Composable
-internal fun MenuItem(text: String, icon: ImageVector, tint: Color = Pal.TEXT, onClick: () -> Unit) {
+internal fun MenuItem(
+    text: String,
+    icon: ImageVector,
+    tint: Color = Pal.TEXT,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+) {
     DropdownMenuItem(
-        text = { Text(text, color = tint) },
+        text = {
+            Column {
+                Text(text, color = tint)
+                if (!subtitle.isNullOrEmpty()) {
+                    Text(
+                        subtitle,
+                        color = Pal.TEXT_FAINT,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
         leadingIcon = { Icon(icon, null, tint = tint) },
         onClick = onClick,
     )
@@ -827,24 +864,15 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
             .border(1.dp, accent.copy(alpha = 0.24f), CardShape)
             .padding(14.dp),
     ) {
-        Box(
-            Modifier
+        TrackArtwork(
+            engine = engine,
+            track = track,
+            modifier = Modifier
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .align(Alignment.CenterHorizontally)
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp)),
-        ) {
-            val vinyl = painterResource(R.drawable.vinyl)
-            AsyncImage(
-                model = track?.let { YouTubeUrl.thumbUrl(it.youtubeId) },
-                contentDescription = null,
-                placeholder = vinyl, error = vinyl, fallback = vinyl,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+                .align(Alignment.CenterHorizontally),
+        )
         Spacer(Modifier.height(12.dp))
         if (track == null) {
             Text(S.NOTHING_PLAYING_TITLE, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Pal.TEXT)
@@ -886,6 +914,17 @@ private fun NowPlaying(engine: Engine, s: UiState, room: RoomState, saved: Set<S
                     }
                 }
                 room.radio?.let { on -> RadioButton(on) { engine.setRadio(!on) } }
+                val clipboard = LocalClipboardManager.current
+                IconButton(onClick = {
+                    val url = YouTubeUrl.watchUrl(track.youtubeId)
+                    clipboard.setText(AnnotatedString(url))
+                    engine.notify(S.linkCopied(url))
+                }) {
+                    Icon(Icons.Rounded.Link, S.COPY_LINK, tint = Pal.TEXT_DIM, modifier = Modifier.size(21.dp))
+                }
+                IconButton(onClick = { engine.downloadSong(track.youtubeId, track.title) }) {
+                    Icon(Icons.Rounded.Download, S.DOWNLOAD_SONG, tint = Pal.TEXT_DIM, modifier = Modifier.size(21.dp))
+                }
                 SaveButton(track.youtubeId in saved) { lib.pick(track.toSong()) }
             }
         }
@@ -998,21 +1037,212 @@ private fun StatusPill(s: UiState) {
     }
 }
 
-/** Small player pinned to the bottom while the big one is scrolled away. */
+/**
+ * Album/video artwork with YT Music-style gestures:
+ * - Swipe left/right to skip to the next or previous song.
+ * - Double-tap left/right half to seek backward/forward by 10 seconds (accumulates on rapid taps).
+ */
+@Composable
+private fun TrackArtwork(engine: Engine, track: Track?, modifier: Modifier = Modifier) {
+    val accent = LocalAccent.current
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 72.dp.toPx() }
+    val maxDragPx = with(density) { 120.dp.toPx() }
+
+    var dragX by remember(track?.id) { mutableFloatStateOf(0f) }
+    var crossedThreshold by remember(track?.id) { mutableStateOf(false) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = dragX,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "artSwipe",
+    )
+
+    var seekDeltaSec by remember(track?.id) { mutableIntStateOf(0) }
+    var seekSideRight by remember(track?.id) { mutableStateOf(true) }
+    var seekPulse by remember(track?.id) { mutableIntStateOf(0) }
+    var pendingSeek by remember(track?.id) { mutableStateOf<Pair<Long, Long>?>(null) }
+
+    LaunchedEffect(seekPulse) {
+        if (seekPulse > 0) {
+            delay(850)
+            seekDeltaSec = 0
+        }
+    }
+
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier
+            .clip(shape)
+            .background(Pal.CARD)
+            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+            .then(
+                if (track != null) {
+                    Modifier
+                        .pointerInput(track.id) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        dragX <= -swipeThresholdPx -> engine.next()
+                                        dragX >= swipeThresholdPx -> engine.previous()
+                                    }
+                                    dragX = 0f
+                                    crossedThreshold = false
+                                },
+                                onDragCancel = {
+                                    dragX = 0f
+                                    crossedThreshold = false
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    dragX = (dragX + dragAmount * 0.65f).coerceIn(-maxDragPx, maxDragPx)
+                                    val nowCrossed = abs(dragX) >= swipeThresholdPx
+                                    if (nowCrossed && !crossedThreshold) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    crossedThreshold = nowCrossed
+                                },
+                            )
+                        }
+                        .pointerInput(track.id) {
+                            detectTapGestures(
+                                onDoubleTap = { offset ->
+                                    val right = offset.x >= size.width / 2f
+                                    val stepSec = if (right) 10 else -10
+                                    val nowMs = SystemClock.uptimeMillis()
+                                    val baseMs = pendingSeek
+                                        ?.takeIf { nowMs - it.second < 1500L }
+                                        ?.first
+                                        ?: engine.positionMs()
+                                        ?: 0L
+                                    val target = engine.seekBy(stepSec * 1000L, fromMs = baseMs)
+                                    if (target != null) {
+                                        pendingSeek = target to nowMs
+                                        seekDeltaSec = if (seekDeltaSec != 0 && seekSideRight == right) {
+                                            seekDeltaSec + stepSec
+                                        } else {
+                                            stepSec
+                                        }
+                                        seekSideRight = right
+                                        seekPulse++
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                },
+                            )
+                        }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        // Directional skip cue revealed behind the artwork while swiping.
+        if (abs(animatedDragX) > 6f) {
+            val isNext = animatedDragX < 0f
+            val ready = abs(animatedDragX) >= swipeThresholdPx
+            Box(
+                Modifier
+                    .align(if (isNext) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 16.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (ready) accent.copy(alpha = 0.28f) else Pal.PANEL.copy(alpha = 0.85f))
+                    .border(1.dp, if (ready) accent else Pal.BORDER, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                    if (isNext) S.NEXT else S.PREVIOUS,
+                    tint = if (ready) accent else Pal.TEXT_DIM,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
+
+        val vinyl = painterResource(R.drawable.vinyl)
+        AsyncImage(
+            model = track?.let { YouTubeUrl.thumbUrl(it.youtubeId) },
+            contentDescription = null,
+            placeholder = vinyl, error = vinyl, fallback = vinyl,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = animatedDragX
+                    val frac = (abs(animatedDragX) / maxDragPx).coerceIn(0f, 1f)
+                    alpha = 1f - 0.25f * frac
+                }
+                .clip(shape),
+        )
+
+        // Double-tap seek feedback overlay (-10 s / +10 s).
+        AnimatedVisibility(
+            visible = seekDeltaSec != 0,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(260)),
+            modifier = Modifier
+                .align(if (seekSideRight) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 18.dp),
+        ) {
+            val label = if (seekDeltaSec > 0) "+${seekDeltaSec} s" else "−${abs(seekDeltaSec)} s"
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    if (seekDeltaSec > 0) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+                    null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** Small player pinned to the bottom while the big one is scrolled away, with swipe skip and interactive seek bar. */
 @Composable
 private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -> Unit) {
     val track = room.currentTrack() ?: return
-    var pos by remember { mutableLongStateOf(0L) }
+    val accent = LocalAccent.current
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 56.dp.toPx() }
+    val maxDragPx = with(density) { 96.dp.toPx() }
+
+    var pos by remember(track.id) { mutableLongStateOf(engine.positionMs() ?: 0L) }
+    var dragging by remember(track.id) { mutableStateOf(false) }
+    var dragValue by remember(track.id) { mutableFloatStateOf(0f) }
+    var seekHold by remember(track.id) { mutableStateOf<Pair<Long, Long>?>(null) }
+
+    var swipeX by remember(track.id) { mutableFloatStateOf(0f) }
+    var swipeCrossed by remember(track.id) { mutableStateOf(false) }
+    val animatedSwipeX by animateFloatAsState(
+        targetValue = swipeX,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "miniSwipe",
+    )
+
     LaunchedEffect(track.id) {
         while (true) {
             pos = engine.positionMs() ?: 0L
-            delay(500)
+            delay(250)
         }
     }
-    val accent = LocalAccent.current
+
     val dur = track.durationMs ?: 0L
-    val frac by animateFloatAsState(if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f, label = "mini")
+    val effectivePos = seekHold?.let { (target, at) ->
+        if (SystemClock.uptimeMillis() - at < 1500L && abs(pos - target) > 1200L) target else {
+            seekHold = null; pos
+        }
+    } ?: pos
+    val shown = if (dragging) dragValue.toLong() else effectivePos
     val shape = RoundedCornerShape(16.dp)
+
     Column(
         Modifier
             .navigationBarsPadding()
@@ -1020,27 +1250,99 @@ private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -
             .fillMaxWidth()
             .clip(shape)
             .background(Pal.RAISED)
-            .border(1.dp, accent.copy(alpha = 0.35f), shape)
-            .clickable(onClick = onOpen),
+            .border(1.dp, accent.copy(alpha = 0.35f), shape),
     ) {
-        Row(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Thumb(YouTubeUrl.thumbUrl(track.youtubeId), Modifier.width(64.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(track.title, color = Pal.TEXT, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val (st, col) = statusOf(s, accent)
-                Text(st, color = col, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // Top strip: tap opens full player, swipe left/right skips next/previous.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .pointerInput(track.id) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            when {
+                                swipeX <= -swipeThresholdPx -> engine.next()
+                                swipeX >= swipeThresholdPx -> engine.previous()
+                            }
+                            swipeX = 0f
+                            swipeCrossed = false
+                        },
+                        onDragCancel = {
+                            swipeX = 0f
+                            swipeCrossed = false
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            swipeX = (swipeX + dragAmount * 0.65f).coerceIn(-maxDragPx, maxDragPx)
+                            val nowCrossed = abs(swipeX) >= swipeThresholdPx
+                            if (nowCrossed && !swipeCrossed) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            swipeCrossed = nowCrossed
+                        },
+                    )
+                },
+        ) {
+            if (abs(animatedSwipeX) > 6f) {
+                val isNext = animatedSwipeX < 0f
+                val ready = abs(animatedSwipeX) >= swipeThresholdPx
+                Icon(
+                    if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                    if (isNext) S.NEXT else S.PREVIOUS,
+                    tint = if (ready) accent else Pal.TEXT_DIM,
+                    modifier = Modifier
+                        .align(if (isNext) Alignment.CenterEnd else Alignment.CenterStart)
+                        .padding(horizontal = 16.dp)
+                        .size(24.dp),
+                )
             }
-            val playing = s.isPlaying || room.waitingForReady
-            IconButton(onClick = { engine.togglePlay() }) {
-                Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) S.PAUSE else S.PLAY, tint = Pal.TEXT, modifier = Modifier.size(30.dp))
-            }
-            IconButton(onClick = { engine.next() }) {
-                Icon(Icons.Rounded.SkipNext, S.NEXT, tint = Pal.TEXT_DIM, modifier = Modifier.size(28.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { translationX = animatedSwipeX }
+                    .clickable(onClick = onOpen)
+                    .padding(start = 8.dp, top = 8.dp, bottom = 2.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Thumb(YouTubeUrl.thumbUrl(track.youtubeId), Modifier.width(60.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(track.title, color = Pal.TEXT, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val (st, col) = statusOf(s, accent)
+                    Text(st, color = col, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                val playing = s.isPlaying || room.waitingForReady
+                IconButton(onClick = { engine.togglePlay() }) {
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) S.PAUSE else S.PLAY, tint = Pal.TEXT, modifier = Modifier.size(30.dp))
+                }
+                IconButton(onClick = { engine.next() }) {
+                    Icon(Icons.Rounded.SkipNext, S.NEXT, tint = Pal.TEXT_DIM, modifier = Modifier.size(28.dp))
+                }
             }
         }
-        Box(Modifier.fillMaxWidth().height(3.dp).background(Pal.BORDER)) {
-            Box(Modifier.fillMaxWidth(frac).height(3.dp).background(accent))
+        // Bottom interactive seek bar so you can jump to any part of the song without scrolling up.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(fmt(shown), color = Pal.TEXT_DIM, fontSize = 11.sp)
+            ThinSlider(
+                value = if (dur > 0) shown.coerceIn(0, dur).toFloat() else 0f,
+                onValueChange = { dragging = true; dragValue = it },
+                onValueChangeFinished = {
+                    if (dragging) {
+                        val target = dragValue.toLong()
+                        seekHold = target to SystemClock.uptimeMillis()
+                        engine.seek(target)
+                    }
+                    dragging = false
+                },
+                valueRange = 0f..(if (dur > 0) dur.toFloat() else 1f),
+                enabled = dur > 0,
+                modifier = Modifier.weight(1f).height(28.dp),
+            )
+            Text(if (dur > 0) fmt(dur) else "--:--", color = Pal.TEXT_FAINT, fontSize = 11.sp)
         }
     }
 }
@@ -1051,7 +1353,7 @@ private fun MiniPlayer(engine: Engine, s: UiState, room: RoomState, onOpen: () -
 private fun ThinSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier.height(32.dp),
     enabled: Boolean = true,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     onValueChangeFinished: (() -> Unit)? = null,
@@ -1061,7 +1363,7 @@ private fun ThinSlider(
     Slider(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.height(32.dp),
+        modifier = modifier,
         enabled = enabled,
         valueRange = valueRange,
         onValueChangeFinished = onValueChangeFinished,
@@ -1084,9 +1386,10 @@ private fun ThinSlider(
 
 @Composable
 private fun SeekBar(engine: Engine, track: Track?) {
-    var pos by remember { mutableLongStateOf(0L) }
-    var dragging by remember { mutableStateOf(false) }
-    var dragValue by remember { mutableFloatStateOf(0f) }
+    var pos by remember(track?.id) { mutableLongStateOf(engine.positionMs() ?: 0L) }
+    var dragging by remember(track?.id) { mutableStateOf(false) }
+    var dragValue by remember(track?.id) { mutableFloatStateOf(0f) }
+    var seekHold by remember(track?.id) { mutableStateOf<Pair<Long, Long>?>(null) }
     LaunchedEffect(track?.id) {
         while (true) {
             pos = engine.positionMs() ?: 0L
@@ -1094,13 +1397,22 @@ private fun SeekBar(engine: Engine, track: Track?) {
         }
     }
     val dur = track?.durationMs ?: 0L
-    val shown = if (dragging) dragValue.toLong() else pos
+    val effectivePos = seekHold?.let { (target, at) ->
+        if (SystemClock.uptimeMillis() - at < 1500L && abs(pos - target) > 1200L) target else {
+            seekHold = null; pos
+        }
+    } ?: pos
+    val shown = if (dragging) dragValue.toLong() else effectivePos
     Column {
         ThinSlider(
             value = if (dur > 0) shown.coerceIn(0, dur).toFloat() else 0f,
             onValueChange = { dragging = true; dragValue = it },
             onValueChangeFinished = {
-                if (dragging) engine.seek(dragValue.toLong())
+                if (dragging) {
+                    val target = dragValue.toLong()
+                    seekHold = target to SystemClock.uptimeMillis()
+                    engine.seek(target)
+                }
                 dragging = false
             },
             valueRange = 0f..(if (dur > 0) dur.toFloat() else 1f),
@@ -1173,6 +1485,81 @@ private fun AddField(engine: Engine, s: UiState) {
             }
         }
         if (s.library.importing > 0) Working(S.IMPORTING, Modifier.padding(start = 4.dp))
+        s.download?.let { dl -> DownloadBanner(engine, dl) }
+    }
+}
+
+@Composable
+private fun DownloadBanner(engine: Engine, d: DownloadView) {
+    val accent = LocalAccent.current
+    val borderColor = if (!d.active && d.hadError) Pal.BAD.copy(alpha = 0.45f) else accent.copy(alpha = 0.35f)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Pal.PANEL)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (d.active) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = accent)
+            } else {
+                Icon(
+                    if (d.hadError) Icons.Rounded.Close else Icons.Rounded.CheckCircle,
+                    null,
+                    tint = if (d.hadError) Pal.BAD else Pal.GOOD,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            val text = if (d.active) {
+                val song = d.currentSong ?: d.label
+                val count = if (d.total > 1) " (${(d.done + d.failed + 1).coerceAtMost(d.total)}/${d.total})" else ""
+                if (d.stage == DownloadStage.RESOLVING && d.total <= 1) "${S.DOWNLOAD_RESOLVING} · $song" else "$song$count"
+            } else {
+                d.summary ?: d.label
+            }
+            Text(
+                text,
+                color = if (!d.active && d.hadError) Pal.BAD else Pal.TEXT,
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (d.active) {
+                TextButton(onClick = { engine.cancelDownload() }) {
+                    Text(S.CANCEL, fontSize = 12.5.sp)
+                }
+            } else {
+                IconButton(onClick = { engine.dismissDownload() }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Close, S.CLOSE, tint = Pal.TEXT_DIM, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        if (d.active) {
+            val frac = if (d.total > 1) {
+                ((d.done + d.failed).toFloat() + (d.fileProgress ?: 0f)) / d.total.toFloat()
+            } else {
+                d.fileProgress
+            }
+            if (frac != null) {
+                LinearProgressIndicator(
+                    progress = { frac.coerceIn(0f, 1f) },
+                    color = accent,
+                    trackColor = Pal.BORDER,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                LinearProgressIndicator(
+                    color = accent,
+                    trackColor = Pal.BORDER,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 }
 
@@ -1204,7 +1591,21 @@ private fun androidx.compose.foundation.lazy.LazyListScope.searchItems(
             Text(sv.error, color = Pal.TEXT_DIM, modifier = Modifier.padding(12.dp))
         }
         else -> items(sv.results, key = { "hit-" + (it.youtubeId ?: it.playlistId) }) { h ->
-            SearchRow(h, h.youtubeId in queued, h.youtubeId in saved, onSave = { lib.pick(h) }) { engine.addHit(h) }
+            SearchRow(
+                h,
+                h.youtubeId in queued,
+                h.youtubeId in saved,
+                onSave = { lib.pick(h) },
+                onDownload = {
+                    val vid = h.youtubeId
+                    val pid = h.playlistId
+                    if (vid != null) {
+                        engine.downloadSong(vid, h.title, h.uploader.ifBlank { null })
+                    } else if (pid != null) {
+                        engine.downloadYoutubePlaylist(h.title, pid)
+                    }
+                },
+            ) { engine.addHit(h) }
         }
     }
 }
@@ -1224,7 +1625,14 @@ internal fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun SearchRow(h: SearchHit, queued: Boolean, saved: Boolean, onSave: () -> Unit, onAdd: () -> Unit) {
+internal fun SearchRow(
+    h: SearchHit,
+    queued: Boolean,
+    saved: Boolean,
+    onSave: () -> Unit,
+    onDownload: (() -> Unit)? = null,
+    onAdd: () -> Unit,
+) {
     var tapped by remember { mutableStateOf(false) }
     fun add() {
         tapped = true
@@ -1250,8 +1658,18 @@ internal fun SearchRow(h: SearchHit, queued: Boolean, saved: Boolean, onSave: ()
             ).joinToString(" · ")
             Text(meta, color = Pal.TEXT_DIM, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        SaveButton(saved, Modifier.size(42.dp), onSave)
-        QueueButton(queued || tapped, Modifier.size(42.dp)) { add() }
+        if (onDownload != null) {
+            IconButton(onClick = onDownload, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    Icons.Rounded.Download,
+                    if (h.playlistId != null) S.DOWNLOAD_PLAYLIST else S.DOWNLOAD_SONG,
+                    tint = Pal.TEXT_DIM,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+        }
+        SaveButton(saved, Modifier.size(40.dp), onSave)
+        QueueButton(queued || tapped, Modifier.size(40.dp)) { add() }
     }
 }
 
@@ -1395,12 +1813,30 @@ private fun QueueRow(
             }
             IconButton(onClick = { drag.menu = t.id }) { Icon(Icons.Rounded.MoreVert, S.MORE, tint = Pal.TEXT_FAINT) }
         }
+        val clipboard = LocalClipboardManager.current
+        val uriHandler = LocalUriHandler.current
+        val watchUrl = YouTubeUrl.watchUrl(t.youtubeId)
         DropdownMenu(expanded = menu, onDismissRequest = close, containerColor = Pal.CARD) {
             MenuItem(S.PLAY_THIS, Icons.Rounded.PlayArrow) { close(); engine.playTrack(t.id) }
             if (!current) MenuItem(S.PLAY_NEXT, Icons.AutoMirrored.Rounded.PlaylistPlay) { close(); engine.playNext(t.id) }
             if (index > 0) MenuItem(S.MOVE_UP, Icons.Rounded.KeyboardArrowUp) { close(); engine.move(t.id, index - 1) }
             if (index < size - 1) MenuItem(S.MOVE_DOWN, Icons.Rounded.KeyboardArrowDown) { close(); engine.move(t.id, index + 1) }
             MenuItem(S.SAVE_TO_PLAYLIST, Icons.AutoMirrored.Rounded.PlaylistAdd) { close(); onSave() }
+            HorizontalDivider(color = Pal.BORDER)
+            MenuItem(S.COPY_LINK, Icons.Rounded.Link, subtitle = watchUrl) {
+                close()
+                clipboard.setText(AnnotatedString(watchUrl))
+                engine.notify(S.linkCopied(watchUrl))
+            }
+            MenuItem(S.OPEN_YOUTUBE, Icons.AutoMirrored.Rounded.OpenInNew) {
+                close()
+                runCatching { uriHandler.openUri(watchUrl) }
+            }
+            MenuItem(S.DOWNLOAD_SONG, Icons.Rounded.Download) {
+                close()
+                engine.downloadSong(t.youtubeId, t.title)
+            }
+            HorizontalDivider(color = Pal.BORDER)
             MenuItem(S.REMOVE, Icons.Rounded.Delete, Pal.BAD) { close(); engine.remove(t.id) }
         }
     }

@@ -54,6 +54,12 @@ data class StreamUrl(
     val quality: AudioQuality? = null,
 )
 
+data class DownloadStream(
+    val url: String,
+    val extension: String,
+    val mimeType: String,
+)
+
 data class SearchHit(
     val youtubeId: String?,
     val playlistId: String?,
@@ -101,6 +107,34 @@ class Resolver(private val http: OkHttpClient) {
     /** Best audio stream for a video (cached for an hour). */
     suspend fun stream(id: String): StreamUrl = withContext(Dispatchers.IO) {
         cachedStream(id) ?: fetch(id)
+    }
+
+    /**
+     * Best offline-compatible audio stream for downloading (prefers M4A / AAC
+     * so every Android music player and car stereo plays it natively, including
+     * 256 kbps Premium AAC when signed in).
+     */
+    suspend fun downloadStream(id: String): DownloadStream = withContext(Dispatchers.IO) {
+        credentials?.let { creds ->
+            val authStream = authClient.fetchStream(id, creds, preferM4a = true)
+            if (authStream != null) {
+                val m4a = authStream.quality?.codec?.startsWith("mp4a", ignoreCase = true) == true
+                return@withContext DownloadStream(
+                    url = authStream.url,
+                    extension = if (m4a) "m4a" else "webm",
+                    mimeType = if (m4a) "audio/mp4" else "audio/webm",
+                )
+            }
+        }
+        val info = StreamInfo.getInfo(ServiceList.YouTube, YouTubeUrl.watchUrl(id))
+        val best = pickDownloadAudio(info.audioStreams) ?: throw IllegalStateException("no audio stream")
+        val (ext, mime) = when (best.format) {
+            MediaFormat.M4A -> "m4a" to "audio/mp4"
+            MediaFormat.MP3 -> "mp3" to "audio/mpeg"
+            MediaFormat.WEBMA_OPUS, MediaFormat.WEBMA -> "webm" to "audio/webm"
+            else -> "m4a" to "audio/mp4"
+        }
+        DownloadStream(best.content, ext, mime)
     }
 
     suspend fun prefetch(id: String) {
@@ -261,6 +295,18 @@ class Resolver(private val http: OkHttpClient) {
             fun rate(a: AudioStream) = if (a.averageBitrate > 0) a.averageBitrate else a.bitrate
             return original.filter { it.format == MediaFormat.WEBMA_OPUS }.maxByOrNull(::rate)
                 ?: original.filter { it.format == MediaFormat.M4A }.maxByOrNull(::rate)
+                ?: original.maxByOrNull(::rate)
+        }
+
+        /** Highest-bitrate original-language audio, M4A (AAC) preferred for saved offline files. */
+        fun pickDownloadAudio(list: List<AudioStream>): AudioStream? {
+            val usable = list.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.isUrl }
+            val original = usable.filter {
+                it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL
+            }.ifEmpty { usable }
+            fun rate(a: AudioStream) = if (a.averageBitrate > 0) a.averageBitrate else a.bitrate
+            return original.filter { it.format == MediaFormat.M4A }.maxByOrNull(::rate)
+                ?: original.filter { it.format == MediaFormat.WEBMA_OPUS }.maxByOrNull(::rate)
                 ?: original.maxByOrNull(::rate)
         }
 

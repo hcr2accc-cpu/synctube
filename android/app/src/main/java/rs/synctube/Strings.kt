@@ -202,4 +202,25 @@ object S {
         "${songs(n)} će biti uklonjeno iz reda za sve u sobi i muzika će stati. Ovo ne može da se poništi."
 
     fun membersTitle(n: Int) = "$MEMBERS · $n"
+
+    // Links & offline audio downloads
+    const val COPY_LINK = "Kopiraj link"
+    const val OPEN_YOUTUBE = "Otvori na YouTube-u"
+    const val DOWNLOAD_SONG = "Skini pesmu"
+    const val DOWNLOAD_PLAYLIST = "Skini celu plejlistu"
+    const val DOWNLOAD_ALL = "Skini sve"
+    const val DOWNLOAD_QUEUE = "Skini ceo red"
+    const val DOWNLOAD_RESOLVING = "Pripremam preuzimanje…"
+    const val DOWNLOAD_QUEUED = "Dodato na listu za preuzimanje."
+    const val DOWNLOAD_CANCELLED = "Preuzimanje je otkazano."
+    const val DOWNLOAD_FAILED = "Preuzimanje nije uspelo:"
+    fun linkCopied(url: String) = "Link kopiran: $url"
+    fun downloadSingleDone(title: String, folder: String) = "Skinuto: $title ($folder)"
+    fun downloadBatchDone(downloaded: Int, skipped: Int, failed: Int, folder: String): String {
+        val parts = ArrayList<String>()
+        if (downloaded > 0) parts += "Skinuto: ${songs(downloaded)}"
+        if (skipped > 0) parts += "već na telefonu: $skipped"
+        if (failed > 0) parts += "nije uspelo: $failed"
+        return if (parts.isEmpty()) "Nema pesama za preuzimanje." else "${parts.joinToString(" · ")} ($folder)"
+    }
 }

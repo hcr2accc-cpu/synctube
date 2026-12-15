@@ -372,3 +372,51 @@ pub fn rtt(ms: u64) -> String {
 pub fn queue_count(n: usize) -> String {
     format!("{QUEUE} ({n})")
 }
+
+// Links & MP3 downloads
+pub const COPY_LINK: &str = "Kopiraj YouTube link";
+pub const OPEN_YOUTUBE: &str = "Otvori na YouTube-u";
+pub const DOWNLOAD_SONG: &str = "Skini kao MP3";
+pub const DOWNLOAD_PLAYLIST: &str = "Skini celu plejlistu (MP3)";
+pub const DOWNLOAD_ALL: &str = "Skini sve (MP3)";
+pub const DOWNLOAD_QUEUE: &str = "Skini ceo red (MP3)";
+pub const DOWNLOAD_CANCEL: &str = "Otkaži";
+pub const DOWNLOAD_OPEN_FOLDER: &str = "Otvori folder";
+pub const DOWNLOAD_PREP_FFMPEG: &str = "Preuzimam ffmpeg za MP3 (samo prvi put)…";
+pub const DOWNLOAD_RESOLVING: &str = "Pripremam preuzimanje…";
+pub const DOWNLOAD_CONVERTING: &str = "Pretvaram u MP3…";
+pub const DOWNLOAD_QUEUED: &str = "Dodato na listu za preuzimanje.";
+pub const DOWNLOAD_CANCELLED: &str = "Preuzimanje je otkazano.";
+pub const DOWNLOAD_FAILED: &str = "Preuzimanje nije uspelo:";
+pub const DOWNLOAD_FFMPEG_FALLBACK: &str =
+    "ffmpeg nije dostupan — pesme se čuvaju u izvornom audio formatu.";
+
+pub fn link_copied(url: &str) -> String {
+    format!("Link kopiran: {url}")
+}
+
+pub fn copy_link_tooltip(url: &str) -> String {
+    format!("{COPY_LINK}\n{url}")
+}
+
+pub fn download_single_done(title: &str) -> String {
+    format!("Skinuto: {title}")
+}
+
+pub fn download_batch_done(downloaded: usize, skipped: usize, failed: usize) -> String {
+    let mut parts = Vec::new();
+    if downloaded > 0 {
+        parts.push(format!("Skinuto: {}", songs(downloaded)));
+    }
+    if skipped > 0 {
+        parts.push(format!("već na disku: {skipped}"));
+    }
+    if failed > 0 {
+        parts.push(format!("nije uspelo: {failed}"));
+    }
+    if parts.is_empty() {
+        "Nema pesama za preuzimanje.".into()
+    } else {
+        parts.join(" · ")
+    }
+}

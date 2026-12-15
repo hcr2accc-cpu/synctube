@@ -109,6 +109,7 @@ data class UiState(
     val ytSignedIn: Boolean = false,
     val ytAccountName: String? = null,
     val loginCheck: LoginCheck = LoginCheck.Unknown,
+    val download: DownloadView? = null,
 ) {
     val isPlaying: Boolean get() = room?.playback?.status == PlayStatus.Playing
     val isSolo: Boolean get() = solo || (joined && members.size == 1)
@@ -157,6 +158,7 @@ class Engine(
     private var audioOffsetMs = prefs.audioOffsetMs
     private var normalize = prefs.normalize
     private val scanner = LoudnessScanner(http)
+    private val downloader = AudioDownloader(ctx, http, resolver)
     private val loudness = prefs.loadLoudness()
     private val measureFailed = HashSet<String>()
     private var measureJob: Job? = null
@@ -228,6 +230,15 @@ class Engine(
     private var search = SearchView()
     private val toasts = ArrayList<ToastMsg>()
     private var toastSeq = 0L
+    private var downloadView: DownloadView? = null
+    private var downloadJob: Job? = null
+    private val downloadQueue = ArrayDeque<DownloadBatch>()
+
+    private sealed class DownloadBatch {
+        data class Single(val item: DownloadItem) : DownloadBatch()
+        data class Playlist(val name: String, val songs: List<DownloadItem>) : DownloadBatch()
+        data class YoutubePlaylist(val name: String, val playlistId: String) : DownloadBatch()
+    }
     private var volume = prefs.volume
 
     /** In a room (or trying to get in), or in offline solo mode. */
@@ -360,6 +371,15 @@ class Engine(
     fun seek(ms: Long) = user {
         val target = ms.coerceAtLeast(0)
         if (solo) soloSeek(target) else send(ClientMsg.Seek(target))
+    }
+
+    /** Seeks forward or backward by [deltaMs] from [fromMs] (or current position), clamped to track bounds. */
+    fun seekBy(deltaMs: Long, fromMs: Long? = null): Long? {
+        val track = room?.currentTrack() ?: return null
+        val base = fromMs ?: positionMs() ?: 0L
+        val target = clampSeek(base + deltaMs, track.durationMs)
+        seek(target)
+        return target
     }
     fun playTrack(id: String) = user { if (solo) soloPlayTrack(id) else send(ClientMsg.PlayTrack(id)) }
     fun remove(id: String) = user { if (solo) soloRemove(id) else send(ClientMsg.Remove(id)) }
@@ -601,6 +621,7 @@ class Engine(
             ytSignedIn = ytSignedIn,
             ytAccountName = ytAccountName,
             loginCheck = loginCheck,
+            download = downloadView,
         )
         schedulePaced()
         listeners.forEach { it() }
@@ -642,6 +663,191 @@ class Engine(
         }
         statusSent = nowSync to now()
         send(ClientMsg.Status(nowSync.loading, nowSync.driftMs))
+    }
+
+    fun notify(text: String) {
+        toast(text, false)
+        publish()
+    }
+
+    fun downloadSong(youtubeId: String, title: String, channel: String? = null) {
+        enqueueDownload(DownloadBatch.Single(DownloadItem(youtubeId, title, channel)))
+    }
+
+    fun downloadPlaylist(playlistId: String) {
+        val p = library.get(playlistId) ?: return
+        if (p.tracks.isEmpty()) return
+        val items = p.tracks.map { DownloadItem(it.youtubeId, it.title, it.channel) }
+        enqueueDownload(DownloadBatch.Playlist(p.name, items))
+    }
+
+    fun downloadQueue() {
+        val r = room ?: return
+        if (r.queue.isEmpty()) return
+        val name = if (solo || r.name.isBlank()) S.QUEUE else r.name
+        val items = r.queue.map { DownloadItem(it.youtubeId, it.title, null) }
+        enqueueDownload(DownloadBatch.Playlist(name, items))
+    }
+
+    fun downloadYoutubePlaylist(name: String, playlistId: String) {
+        enqueueDownload(DownloadBatch.YoutubePlaylist(name, playlistId))
+    }
+
+    fun cancelDownload() {
+        downloadQueue.clear()
+        downloadJob?.cancel()
+    }
+
+    fun dismissDownload() {
+        if (downloadView?.active == false) {
+            downloadView = null
+            publish()
+        }
+    }
+
+    private fun enqueueDownload(batch: DownloadBatch) {
+        if (downloadJob?.isActive == true) {
+            downloadQueue.addLast(batch)
+            toast(S.DOWNLOAD_QUEUED, false)
+            publish()
+        } else {
+            startDownload(batch)
+        }
+    }
+
+    private fun startDownload(batch: DownloadBatch) {
+        val titleStr: String
+        val folder: String?
+        val initialTotal: Int
+        val initialSong: String?
+        when (batch) {
+            is DownloadBatch.Single -> {
+                titleStr = batch.item.title
+                folder = null
+                initialTotal = 1
+                initialSong = batch.item.title
+            }
+            is DownloadBatch.Playlist -> {
+                titleStr = batch.name
+                folder = batch.name
+                initialTotal = batch.songs.size
+                initialSong = null
+            }
+            is DownloadBatch.YoutubePlaylist -> {
+                titleStr = batch.name
+                folder = batch.name
+                initialTotal = 0
+                initialSong = null
+            }
+        }
+        val folderHint = AudioDownloader.folderHint(folder)
+        var state = DownloadView(
+            active = true,
+            label = titleStr,
+            currentSong = initialSong,
+            stage = DownloadStage.RESOLVING,
+            done = 0,
+            total = initialTotal,
+            failed = 0,
+            skipped = 0,
+            fileProgress = null,
+            folderHint = folderHint,
+        )
+        downloadView = state
+        publish()
+
+        downloadJob = scope.launch {
+            var cancelled = false
+            var downloaded = 0
+            var skipped = 0
+            var failed = 0
+            var lastErr: String? = null
+            val isPlaylist = batch !is DownloadBatch.Single
+
+            try {
+                val songs: List<DownloadItem> = when (batch) {
+                    is DownloadBatch.Single -> listOf(batch.item)
+                    is DownloadBatch.Playlist -> batch.songs
+                    is DownloadBatch.YoutubePlaylist -> {
+                        val tracks = resolver.metadata(YoutubeRef.Playlist(batch.playlistId))
+                        val items = tracks.map { DownloadItem(it.youtubeId, it.title, null) }
+                        state = state.copy(total = items.size)
+                        downloadView = state
+                        publish()
+                        items
+                    }
+                }
+                if (songs.isNotEmpty()) {
+                    for ((i, item) in songs.withIndex()) {
+                        ensureActive()
+                        state = state.copy(
+                            currentSong = item.title,
+                            stage = DownloadStage.RESOLVING,
+                            fileProgress = null,
+                        )
+                        downloadView = state
+                        publish()
+
+                        val pos = if (isPlaylist) i to songs.size else null
+                        try {
+                            val wrote = downloader.downloadOne(item, folder, pos) { stage, frac ->
+                                main.post {
+                                    if (downloadJob?.isActive == true) {
+                                        state = state.copy(stage = stage, fileProgress = frac)
+                                        downloadView = state
+                                        publish()
+                                    }
+                                }
+                            }
+                            if (wrote) {
+                                downloaded++
+                            } else {
+                                skipped++
+                            }
+                            state = state.copy(done = downloaded + skipped, skipped = skipped)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "download failed for ${item.youtubeId}", e)
+                            failed++
+                            lastErr = e.message ?: S.RESOLVE_FAILED
+                            state = state.copy(failed = failed)
+                        }
+                        downloadView = state
+                        publish()
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+            } catch (e: Throwable) {
+                Log.w(TAG, "playlist download failed", e)
+                failed++
+                lastErr = e.message ?: S.RESOLVE_FAILED
+            } finally {
+                downloadJob = null
+                val (summary, error) = when {
+                    cancelled -> S.DOWNLOAD_CANCELLED to false
+                    !isPlaylist && downloaded == 1 -> S.downloadSingleDone(titleStr, folderHint) to false
+                    !isPlaylist && failed > 0 -> "${S.DOWNLOAD_FAILED} ${lastErr.orEmpty()}".trim() to true
+                    downloaded == 0 && skipped == 0 && failed == 0 -> S.NOTHING_FOUND to true
+                    else -> S.downloadBatchDone(downloaded, skipped, failed, folderHint) to
+                        (downloaded == 0 && skipped == 0 && failed > 0)
+                }
+                downloadView = state.copy(
+                    active = false,
+                    stage = DownloadStage.DONE,
+                    currentSong = null,
+                    fileProgress = 1f,
+                    summary = summary,
+                    hadError = error,
+                )
+                toast(summary, error)
+                publish()
+                if (!cancelled && downloadQueue.isNotEmpty()) {
+                    startDownload(downloadQueue.removeFirst())
+                }
+            }
+        }
     }
 
     private fun toast(text: String, error: Boolean) {
@@ -1807,19 +2013,13 @@ class Engine(
                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
-            .setWillPauseWhenDucked(false)
+            // Tell Android not to auto-duck at the system mixer level on notifications;
+            // instead deliver AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK here so volume stays at 100%.
+            .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener({ change ->
-                // In group rooms: mute instead of pause so the song stays in sync.
-                // In offline solo mode: pause cleanly on permanent focus loss.
-                when (change) {
-                    AudioManager.AUDIOFOCUS_GAIN -> setFocus(true, 1f)
-                    AudioManager.AUDIOFOCUS_LOSS -> {
-                        if (solo) soloPause()
-                        setFocus(false, 0f)
-                    }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> setFocus(true, 0f)
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> setFocus(true, 0.3f)
-                }
+                val (held, factor, pauseSolo) = focusOutcome(change, solo)
+                if (pauseSolo) soloPause()
+                setFocus(held, factor)
                 publish()
             }, main)
             .build().also { focusRequest = it }
@@ -1871,6 +2071,27 @@ class Engine(
 
         private fun now() = SystemClock.elapsedRealtime()
         private fun ewma(old: Long, sample: Long) = (old * 3 + sample) / 4
+
+        internal fun clampSeek(targetMs: Long, durationMs: Long?): Long {
+            val nonNeg = targetMs.coerceAtLeast(0L)
+            return if (durationMs != null && durationMs > 0L) nonNeg.coerceAtMost(durationMs) else nonNeg
+        }
+
+        internal data class FocusOutcome(val held: Boolean, val factor: Float, val pauseSolo: Boolean)
+
+        /**
+         * Maps an Android audio-focus change to local player behavior:
+         * - Transient ducking (notifications on headphones/Bluetooth) keeps full volume (1f).
+         * - Transient full focus loss (calls, voice notes) mutes temporarily while staying in sync.
+         * - Permanent focus loss pauses in solo mode and mutes in group rooms.
+         */
+        internal fun focusOutcome(change: Int, solo: Boolean): FocusOutcome = when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> FocusOutcome(held = true, factor = 1f, pauseSolo = false)
+            AudioManager.AUDIOFOCUS_LOSS -> FocusOutcome(held = false, factor = 0f, pauseSolo = solo)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> FocusOutcome(held = true, factor = 0f, pauseSolo = false)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> FocusOutcome(held = true, factor = 1f, pauseSolo = false)
+            else -> FocusOutcome(held = true, factor = 1f, pauseSolo = false)
+        }
     }
 }
 

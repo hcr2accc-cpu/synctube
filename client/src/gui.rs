@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::deps::{self, DepPhase};
+use crate::download::{DownloadItem, DownloadStage};
 use crate::engine::{
     self, Command, ConnState, EngineConfig, EngineHandle, JsState, LoginCheck, PendingAdd, Phase,
     SaveItem, View,
@@ -244,6 +245,121 @@ impl App {
 
     fn view(&self) -> View {
         self.engine.as_ref().map(|e| e.view()).unwrap_or_default()
+    }
+
+    pub(super) fn copy_youtube_link(&self, ctx: &egui::Context, url: &str) {
+        ctx.copy_text(url.to_string());
+        self.send(Command::Toast(s::link_copied(url)));
+    }
+
+    fn download_banner_ui(&mut self, ui: &mut egui::Ui, view: &View) {
+        let Some(d) = &view.download else { return };
+        card_frame()
+            .fill(theme::PANEL)
+            .stroke(Stroke::new(
+                1.0,
+                if d.had_error {
+                    theme::BAD.gamma_multiply(0.5)
+                } else {
+                    theme::accent_alpha(90)
+                },
+            ))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if d.active {
+                        ui.add(egui::Spinner::new().size(14.0).color(theme::accent()));
+                    } else {
+                        let (icon, col) = if d.had_error {
+                            (Icon::Remove, theme::BAD)
+                        } else {
+                            (Icon::Check, theme::GOOD)
+                        };
+                        icons::label(ui, icon, 14.0, col);
+                    }
+                    let text = if d.active {
+                        let song = d.current_song.as_deref().unwrap_or(&d.label);
+                        let counter = if d.total > 1 {
+                            format!(" ({}/{})", (d.done + d.failed + 1).min(d.total), d.total)
+                        } else {
+                            String::new()
+                        };
+                        match d.stage {
+                            DownloadStage::PreparingFfmpeg => s::DOWNLOAD_PREP_FFMPEG.to_string(),
+                            DownloadStage::Resolving => {
+                                if d.total > 1 {
+                                    format!("{song}{counter}")
+                                } else {
+                                    format!("{} · {song}", s::DOWNLOAD_RESOLVING)
+                                }
+                            }
+                            DownloadStage::Downloading => format!("{song}{counter}"),
+                            DownloadStage::Converting => {
+                                format!("{} · {song}{counter}", s::DOWNLOAD_CONVERTING)
+                            }
+                            DownloadStage::Done => d.label.clone(),
+                        }
+                    } else {
+                        d.summary.clone().unwrap_or_else(|| d.label.clone())
+                    };
+                    let color = if !d.active && d.had_error {
+                        theme::BAD
+                    } else {
+                        theme::TEXT
+                    };
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if d.active {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(s::DOWNLOAD_CANCEL).size(12.0))
+                                        .min_size(vec2(0.0, 24.0)),
+                                )
+                                .clicked()
+                            {
+                                self.send(Command::CancelDownload);
+                            }
+                        } else if icons::ghost(ui, Icon::Remove, 24.0, true)
+                            .on_hover_text(s::CLOSE)
+                            .clicked()
+                        {
+                            self.send(Command::DismissDownload);
+                        }
+                        if icons::ghost(ui, Icon::Folder, 24.0, true)
+                            .on_hover_text(format!(
+                                "{}\n{}",
+                                s::DOWNLOAD_OPEN_FOLDER,
+                                d.dest_dir.display()
+                            ))
+                            .clicked()
+                        {
+                            crate::download::open_folder(&d.dest_dir);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&text).size(12.5).color(color))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&text);
+                        });
+                    });
+                });
+                if d.active {
+                    ui.add_space(4.0);
+                    let frac = if d.stage == DownloadStage::PreparingFfmpeg {
+                        d.file_progress.unwrap_or(0.0)
+                    } else if d.total > 1 {
+                        let sub = d.file_progress.unwrap_or(0.0);
+                        ((d.done + d.failed) as f32 + sub) / d.total as f32
+                    } else {
+                        d.file_progress.unwrap_or(0.0)
+                    };
+                    thin_bar(ui, frac.clamp(0.0, 1.0), theme::accent());
+                }
+            });
     }
 
     /// Moves the accent toward the colour of the playing song's thumbnail
@@ -794,6 +910,10 @@ impl App {
                     ui.add_space(2.0);
                 }
                 self.now_playing_ui(ui, view, &room);
+                if view.download.is_some() {
+                    ui.add_space(6.0);
+                    self.download_banner_ui(ui, view);
+                }
                 ui.add_space(if compact || show_video { 2.0 } else { 8.0 });
                 if self.search_open {
                     self.search_ui(ui, view, &room);
@@ -1217,7 +1337,75 @@ impl App {
             }
         }
 
-        let dur_right = save.left() - 10.0;
+        let dl = save.translate(vec2(-32.0, 0.0));
+        let dl_resp = ui
+            .interact(
+                dl,
+                ui.scope_id().with(("search_dl", &hit.youtube_id)),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(if hit.playlist {
+                s::DOWNLOAD_PLAYLIST
+            } else {
+                s::DOWNLOAD_SONG
+            });
+        let dl_color = if dl_resp.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        };
+        icons::paint(&p, Icon::Download, dl.shrink(8.0), dl_color);
+        if dl_resp.clicked() {
+            if hit.playlist {
+                self.send(Command::DownloadYoutubePlaylist {
+                    name: hit.title.clone(),
+                    url: hit.url(),
+                });
+            } else {
+                self.send(Command::DownloadSong(DownloadItem {
+                    youtube_id: hit.youtube_id.clone(),
+                    title: hit.title.clone(),
+                    channel: hit.channel.clone(),
+                }));
+            }
+        }
+
+        let link_url = hit.url();
+        resp.context_menu(|ui| {
+            ui.label(RichText::new(&link_url).size(11.5).color(theme::TEXT_DIM));
+            ui.separator();
+            if ui.button(s::COPY_LINK).clicked() {
+                self.copy_youtube_link(ui.ctx(), &link_url);
+                ui.close();
+            }
+            if ui.button(s::OPEN_YOUTUBE).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&link_url));
+                ui.close();
+            }
+            let dl_label = if hit.playlist {
+                s::DOWNLOAD_PLAYLIST
+            } else {
+                s::DOWNLOAD_SONG
+            };
+            if ui.button(dl_label).clicked() {
+                if hit.playlist {
+                    self.send(Command::DownloadYoutubePlaylist {
+                        name: hit.title.clone(),
+                        url: link_url.clone(),
+                    });
+                } else {
+                    self.send(Command::DownloadSong(DownloadItem {
+                        youtube_id: hit.youtube_id.clone(),
+                        title: hit.title.clone(),
+                        channel: hit.channel.clone(),
+                    }));
+                }
+                ui.close();
+            }
+        });
+
+        let dur_right = dl.left() - 10.0;
         let text_left = thumb.right() + 12.0;
         let tag = hit.playlist.then(|| {
             p.layout_no_wrap(
@@ -1584,6 +1772,33 @@ impl App {
                     self.lib.pick_song(t.into());
                 }
             }
+            let cur_url = room
+                .current_track()
+                .map(|t| shared::youtube::watch_url(&t.youtube_id));
+            let link_tip = cur_url
+                .as_deref()
+                .map(s::copy_link_tooltip)
+                .unwrap_or_else(|| s::COPY_LINK.to_string());
+            if icons::ghost(ui, Icon::Link, 36.0, has_track)
+                .on_hover_text(link_tip)
+                .clicked()
+            {
+                if let Some(url) = &cur_url {
+                    self.copy_youtube_link(ui.ctx(), url);
+                }
+            }
+            if icons::ghost(ui, Icon::Download, 36.0, has_track)
+                .on_hover_text(s::DOWNLOAD_SONG)
+                .clicked()
+            {
+                if let Some(t) = room.current_track() {
+                    self.send(Command::DownloadSong(DownloadItem {
+                        youtube_id: t.youtube_id.clone(),
+                        title: t.title.clone(),
+                        channel: None,
+                    }));
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 // In the smallest window only the essentials fit.
@@ -1758,6 +1973,13 @@ impl App {
                         .clicked()
                 {
                     self.scroll = current.map(Scroll::Index);
+                }
+                if len > 0
+                    && icons::ghost(ui, Icon::Download, 30.0, true)
+                        .on_hover_text(s::DOWNLOAD_QUEUE)
+                        .clicked()
+                {
+                    self.send(Command::DownloadQueue);
                 }
                 if let Some(left) = view.clear_left {
                     let r = ui.add(egui::Spinner::new().size(16.0));
@@ -2061,7 +2283,7 @@ impl App {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
 
-        let actions_w = if hovered { 5.0 * 28.0 + 6.0 } else { 0.0 };
+        let actions_w = if hovered { 7.0 * 28.0 + 6.0 } else { 0.0 };
         let dur_right = rect.right() - actions_w - 12.0;
         let text_left = thumb.right() + 12.0;
         let max_w = (dur_right - 56.0 - text_left).max(40.0);
@@ -2139,7 +2361,49 @@ impl App {
             {
                 self.lib.pick_song(t.into());
             }
+            let url = shared::youtube::watch_url(&t.youtube_id);
+            if icons::ghost(&mut ui, Icon::Download, 26.0, true)
+                .on_hover_text(s::DOWNLOAD_SONG)
+                .clicked()
+            {
+                self.send(Command::DownloadSong(DownloadItem {
+                    youtube_id: t.youtube_id.clone(),
+                    title: t.title.clone(),
+                    channel: None,
+                }));
+            }
+            if icons::ghost(&mut ui, Icon::Link, 26.0, true)
+                .on_hover_text(s::copy_link_tooltip(&url))
+                .clicked()
+            {
+                self.copy_youtube_link(ui.ctx(), &url);
+            }
         }
+        let ctx_url = shared::youtube::watch_url(&t.youtube_id);
+        resp.context_menu(|ui| {
+            ui.label(RichText::new(&ctx_url).size(11.5).color(theme::TEXT_DIM));
+            ui.separator();
+            if ui.button(s::COPY_LINK).clicked() {
+                self.copy_youtube_link(ui.ctx(), &ctx_url);
+                ui.close();
+            }
+            if ui.button(s::OPEN_YOUTUBE).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&ctx_url));
+                ui.close();
+            }
+            if ui.button(s::DOWNLOAD_SONG).clicked() {
+                self.send(Command::DownloadSong(DownloadItem {
+                    youtube_id: t.youtube_id.clone(),
+                    title: t.title.clone(),
+                    channel: None,
+                }));
+                ui.close();
+            }
+            if ui.button(s::SAVE_TO_PLAYLIST).clicked() {
+                self.lib.pick_song(t.into());
+                ui.close();
+            }
+        });
         if resp.double_clicked() && !is_cur {
             self.send(Command::PlayTrack(t.id));
         }
@@ -4347,6 +4611,24 @@ mod tests {
             s::WIZARD_AUTO_DELETE,
             s::WIZARD_DROP_HINT,
             s::COOKIES_IMPORTED_DELETED,
+            s::COPY_LINK,
+            s::OPEN_YOUTUBE,
+            s::DOWNLOAD_SONG,
+            s::DOWNLOAD_PLAYLIST,
+            s::DOWNLOAD_ALL,
+            s::DOWNLOAD_QUEUE,
+            s::DOWNLOAD_CANCEL,
+            s::DOWNLOAD_OPEN_FOLDER,
+            s::DOWNLOAD_PREP_FFMPEG,
+            s::DOWNLOAD_RESOLVING,
+            s::DOWNLOAD_CONVERTING,
+            s::DOWNLOAD_QUEUED,
+            s::DOWNLOAD_CANCELLED,
+            s::DOWNLOAD_FAILED,
+            s::DOWNLOAD_FFMPEG_FALLBACK,
+            &s::link_copied("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            &s::download_single_done("x"),
+            &s::download_batch_done(3, 1, 1),
             "čćšžđČĆŠŽĐ…·—+%",
         ]
         .concat();

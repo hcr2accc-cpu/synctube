@@ -5,6 +5,7 @@ pub mod clock;
 pub mod config;
 pub mod cookies;
 pub mod deps;
+pub mod download;
 pub mod engine;
 pub mod eq;
 pub mod gui;

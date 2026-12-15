@@ -95,7 +95,11 @@ object YouTubeAuth {
     }
 
     /** Picks the highest-quality direct-URL audio stream from Innertube `adaptiveFormats`. */
-    internal fun pickAdaptiveAudio(formats: JsonArray, durationMs: Long?): StreamUrl? {
+    internal fun pickAdaptiveAudio(
+        formats: JsonArray,
+        durationMs: Long?,
+        preferM4a: Boolean = false,
+    ): StreamUrl? {
         data class Candidate(
             val itag: Int,
             val url: String,
@@ -122,12 +126,23 @@ object YouTubeAuth {
         }
         if (candidates.isEmpty()) return null
         val pool = candidates.filter { it.original }.ifEmpty { candidates }
-        // Priority: Premium 256k AAC (141) / 256k Opus (774) -> Opus (251) -> highest bitrate.
-        val picked = pool.firstOrNull { it.itag == 141 }
-            ?: pool.firstOrNull { it.itag == 774 }
-            ?: pool.filter { it.mime.contains("opus", ignoreCase = true) }.maxByOrNull { it.bitrate }
-            ?: pool.maxByOrNull { it.bitrate }
-            ?: return null
+        val picked = if (preferM4a) {
+            // For offline files, M4A (AAC) plays natively in every Android player & car stereo.
+            pool.firstOrNull { it.itag == 141 }
+                ?: pool.filter { it.mime.contains("mp4", ignoreCase = true) || it.mime.contains("mp4a", ignoreCase = true) }
+                    .maxByOrNull { it.bitrate }
+                ?: pool.firstOrNull { it.itag == 774 }
+                ?: pool.filter { it.mime.contains("opus", ignoreCase = true) }.maxByOrNull { it.bitrate }
+                ?: pool.maxByOrNull { it.bitrate }
+                ?: return null
+        } else {
+            // Priority: Premium 256k AAC (141) / 256k Opus (774) -> Opus (251) -> highest bitrate.
+            pool.firstOrNull { it.itag == 141 }
+                ?: pool.firstOrNull { it.itag == 774 }
+                ?: pool.filter { it.mime.contains("opus", ignoreCase = true) }.maxByOrNull { it.bitrate }
+                ?: pool.maxByOrNull { it.bitrate }
+                ?: return null
+        }
 
         val isPremium = picked.itag == 141 || picked.itag == 774
         val codec = when {
@@ -194,7 +209,11 @@ class YouTubeAuthClient(base: OkHttpClient) {
      * Fetches a direct authenticated audio stream via Innertube `player`.
      * Returns `null` if no direct playable URL is returned (caller falls back to NewPipe).
      */
-    fun fetchStream(videoId: String, creds: YouTubeCredentials): StreamUrl? {
+    fun fetchStream(
+        videoId: String,
+        creds: YouTubeCredentials,
+        preferM4a: Boolean = false,
+    ): StreamUrl? {
         // Try ANDROID_MUSIC first (returns direct URLs including itag 141 for Premium),
         // then IOS as a secondary authenticated client.
         val clients = listOf(
@@ -202,7 +221,7 @@ class YouTubeAuthClient(base: OkHttpClient) {
             ClientSpec("IOS_MUSIC", "7.29", "com.google.ios.youtubemusic/7.29 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)", "26"),
         )
         for (c in clients) {
-            val stream = runCatching { fetchWithClient(videoId, creds, c) }
+            val stream = runCatching { fetchWithClient(videoId, creds, c, preferM4a) }
                 .onFailure { Log.d(TAG, "innertube ${c.name} failed for $videoId: ${it.message}") }
                 .getOrNull()
             if (stream != null) return stream
@@ -212,7 +231,12 @@ class YouTubeAuthClient(base: OkHttpClient) {
 
     private data class ClientSpec(val name: String, val version: String, val ua: String, val clientId: String)
 
-    private fun fetchWithClient(videoId: String, creds: YouTubeCredentials, c: ClientSpec): StreamUrl? {
+    private fun fetchWithClient(
+        videoId: String,
+        creds: YouTubeCredentials,
+        c: ClientSpec,
+        preferM4a: Boolean,
+    ): StreamUrl? {
         val visitor = creds.visitorData?.let { ""","visitorData":"${escapeJson(it)}"""" } ?: ""
         val body = """
             {
@@ -247,7 +271,7 @@ class YouTubeAuthClient(base: OkHttpClient) {
             ?.takeIf { it > 0 }?.times(1000L)
         val formats = root["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray
             ?: return null
-        return YouTubeAuth.pickAdaptiveAudio(formats, durationMs)
+        return YouTubeAuth.pickAdaptiveAudio(formats, durationMs, preferM4a = preferM4a)
     }
 
     private fun postInnertube(

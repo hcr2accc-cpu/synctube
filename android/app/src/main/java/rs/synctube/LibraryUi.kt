@@ -28,22 +28,27 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +67,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -231,7 +239,13 @@ internal fun LazyListScope.forYouItems(
         }
     }
     items(lv.recs, key = { "rec-" + it.youtubeId }) { song ->
-        SearchRow(song.toHit(), song.youtubeId in queued, song.youtubeId in saved, onSave = { lib.pick(song) }) {
+        SearchRow(
+            song.toHit(),
+            song.youtubeId in queued,
+            song.youtubeId in saved,
+            onSave = { lib.pick(song) },
+            onDownload = { engine.downloadSong(song.youtubeId, song.title, song.channel) },
+        ) {
             engine.addSong(song.youtubeId)
         }
     }
@@ -274,15 +288,29 @@ internal fun LazyListScope.playlistItems(engine: Engine, p: Playlist, lib: Libra
                     Icon(Icons.Rounded.Delete, S.DELETE_PLAYLIST, tint = Pal.BAD)
                 }
             }
-            Button(
-                onClick = { engine.queuePlaylist(p.id) },
-                enabled = p.tracks.isNotEmpty(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(S.ADD_ALL)
+                Button(
+                    onClick = { engine.queuePlaylist(p.id) },
+                    enabled = p.tracks.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(S.ADD_ALL, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = { engine.downloadPlaylist(p.id) },
+                    enabled = p.tracks.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Icon(Icons.Rounded.Download, null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(S.DOWNLOAD_ALL, maxLines = 1)
+                }
             }
         }
     }
@@ -322,6 +350,9 @@ private fun SavedRow(engine: Engine, p: Playlist, index: Int, t: Song, queued: B
             IconButton(onClick = { menu = true }, modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Rounded.MoreVert, S.MORE, tint = Pal.TEXT_FAINT)
             }
+            val clipboard = LocalClipboardManager.current
+            val uriHandler = LocalUriHandler.current
+            val watchUrl = YouTubeUrl.watchUrl(t.youtubeId)
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Pal.CARD) {
                 MenuItem(S.ADD, Icons.Rounded.Add) { menu = false; add() }
                 if (index > 0) {
@@ -330,6 +361,21 @@ private fun SavedRow(engine: Engine, p: Playlist, index: Int, t: Song, queued: B
                 if (index < p.tracks.size - 1) {
                     MenuItem(S.MOVE_DOWN, Icons.Rounded.KeyboardArrowDown) { menu = false; engine.moveSaved(p.id, t.youtubeId, index + 1) }
                 }
+                HorizontalDivider(color = Pal.BORDER)
+                MenuItem(S.COPY_LINK, Icons.Rounded.Link, subtitle = watchUrl) {
+                    menu = false
+                    clipboard.setText(AnnotatedString(watchUrl))
+                    engine.notify(S.linkCopied(watchUrl))
+                }
+                MenuItem(S.OPEN_YOUTUBE, Icons.AutoMirrored.Rounded.OpenInNew) {
+                    menu = false
+                    runCatching { uriHandler.openUri(watchUrl) }
+                }
+                MenuItem(S.DOWNLOAD_SONG, Icons.Rounded.Download) {
+                    menu = false
+                    engine.downloadSong(t.youtubeId, t.title, t.channel)
+                }
+                HorizontalDivider(color = Pal.BORDER)
                 MenuItem(S.REMOVE_FROM_PLAYLIST, Icons.Rounded.Delete, Pal.BAD) { menu = false; engine.unsave(p.id, t.youtubeId) }
             }
         }

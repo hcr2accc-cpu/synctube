@@ -33,6 +33,9 @@ pub enum Icon {
     Lock,
     Server,
     ArrowRight,
+    Link,
+    Download,
+    Folder,
 }
 
 /// A framed button showing `icon`, `size` points square.
@@ -612,6 +615,57 @@ pub fn paint(painter: &egui::Painter, icon: Icon, r: Rect, color: Color32) {
             painter.line_segment([pos2(cx - w * 0.05, cy + w * 0.05), pos2(rt, t)], thin);
             painter.line_segment([pos2(rt - w * 0.36, t), pos2(rt, t)], thin);
             painter.line_segment([pos2(rt, t), pos2(rt, t + w * 0.36)], thin);
+        }
+        Icon::Link => {
+            // Two interlocking horizontal chain links.
+            let thin = Stroke::new((w * 0.12).max(1.4), color);
+            let h = w * 0.44;
+            let left_r =
+                Rect::from_min_max(pos2(l, cy - h / 2.0), pos2(cx + w * 0.08, cy + h / 2.0));
+            let right_r =
+                Rect::from_min_max(pos2(cx - w * 0.08, cy - h / 2.0), pos2(rt, cy + h / 2.0));
+            painter.rect_stroke(left_r, h / 2.0, thin, egui::StrokeKind::Middle);
+            painter.rect_stroke(right_r, h / 2.0, thin, egui::StrokeKind::Middle);
+        }
+        Icon::Download => {
+            // Downward arrow into a bottom tray.
+            let thin = Stroke::new((w * 0.12).max(1.4), color);
+            let tip_y = b - w * 0.32;
+            painter.line_segment([pos2(cx, t + w * 0.04), pos2(cx, tip_y)], thin);
+            painter.add(Shape::line(
+                vec![
+                    pos2(cx - w * 0.28, tip_y - w * 0.24),
+                    pos2(cx, tip_y),
+                    pos2(cx + w * 0.28, tip_y - w * 0.24),
+                ],
+                thin,
+            ));
+            painter.add(Shape::line(
+                vec![
+                    pos2(l + w * 0.06, b - w * 0.22),
+                    pos2(l + w * 0.06, b - w * 0.04),
+                    pos2(rt - w * 0.06, b - w * 0.04),
+                    pos2(rt - w * 0.06, b - w * 0.22),
+                ],
+                thin,
+            ));
+        }
+        Icon::Folder => {
+            let thin = Stroke::new((w * 0.11).max(1.4), color);
+            let top = t + w * 0.14;
+            let tab_y = t + w * 0.32;
+            painter.add(Shape::line(
+                vec![
+                    pos2(l, b - w * 0.08),
+                    pos2(l, top),
+                    pos2(l + w * 0.4, top),
+                    pos2(l + w * 0.52, tab_y),
+                    pos2(rt, tab_y),
+                    pos2(rt, b - w * 0.08),
+                    pos2(l, b - w * 0.08),
+                ],
+                thin,
+            ));
         }
     }
 }

@@ -323,6 +323,16 @@ impl App {
                         focused: false,
                     });
                 }
+                if ui
+                    .add_enabled(
+                        !p.tracks.is_empty(),
+                        egui::Button::new(s::DOWNLOAD_ALL).min_size(vec2(0.0, 28.0)),
+                    )
+                    .on_hover_text(s::DOWNLOAD_PLAYLIST)
+                    .clicked()
+                {
+                    self.send(Command::DownloadPlaylist(p.id));
+                }
                 if primary_button(
                     ui,
                     Some(Icon::Plus),
@@ -408,7 +418,7 @@ impl App {
         let add = add_circle(ui, btn, ("saved_add", p.id, &song.youtube_id), added, false)
             || (!added && resp.double_clicked());
 
-        let actions_w = if hovered { 3.0 * 28.0 } else { 0.0 };
+        let actions_w = if hovered { 5.0 * 28.0 } else { 0.0 };
         let dur_right = btn.left() - 14.0 - actions_w;
         let left = thumb.right() + 12.0;
         let max_w = (dur_right - 56.0 - left).max(40.0);
@@ -468,7 +478,45 @@ impl App {
             {
                 self.send(Command::MoveSaved(p.id, id(), i - 1));
             }
+            let url = shared::youtube::watch_url(&song.youtube_id);
+            if icons::ghost(&mut ui, Icon::Download, 26.0, true)
+                .on_hover_text(s::DOWNLOAD_SONG)
+                .clicked()
+            {
+                self.send(Command::DownloadSong(DownloadItem {
+                    youtube_id: song.youtube_id.clone(),
+                    title: song.title.clone(),
+                    channel: song.channel.clone(),
+                }));
+            }
+            if icons::ghost(&mut ui, Icon::Link, 26.0, true)
+                .on_hover_text(s::copy_link_tooltip(&url))
+                .clicked()
+            {
+                self.copy_youtube_link(ui.ctx(), &url);
+            }
         }
+        let ctx_url = shared::youtube::watch_url(&song.youtube_id);
+        resp.context_menu(|ui| {
+            ui.label(RichText::new(&ctx_url).size(11.5).color(theme::TEXT_DIM));
+            ui.separator();
+            if ui.button(s::COPY_LINK).clicked() {
+                self.copy_youtube_link(ui.ctx(), &ctx_url);
+                ui.close();
+            }
+            if ui.button(s::OPEN_YOUTUBE).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&ctx_url));
+                ui.close();
+            }
+            if ui.button(s::DOWNLOAD_SONG).clicked() {
+                self.send(Command::DownloadSong(DownloadItem {
+                    youtube_id: song.youtube_id.clone(),
+                    title: song.title.clone(),
+                    channel: song.channel.clone(),
+                }));
+                ui.close();
+            }
+        });
         if add {
             self.send(Command::Add(shared::youtube::watch_url(&song.youtube_id)));
             self.lib.added.insert(song.youtube_id.clone());

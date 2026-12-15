@@ -4,6 +4,7 @@
 //! a command channel and reads a shared `View` snapshot.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -138,6 +139,23 @@ pub enum Command {
     ShowRecs,
     RefreshRecs,
     ClearHistory,
+    /// Download one song as MP3 into `Downloads/SyncTube`.
+    DownloadSong(crate::download::DownloadItem),
+    /// Download an entire saved playlist as MP3 files.
+    DownloadPlaylist(Uuid),
+    /// Download every song in the current room queue as MP3 files.
+    DownloadQueue,
+    /// Resolve and download an entire YouTube playlist as MP3 files.
+    DownloadYoutubePlaylist {
+        name: String,
+        url: String,
+    },
+    /// Cancel the running download (and any queued downloads).
+    CancelDownload,
+    /// Hide the finished download banner.
+    DismissDownload,
+    /// Show an informational toast from the UI (e.g. "Link kopiran").
+    Toast(String),
     Shutdown,
 }
 
@@ -297,6 +315,8 @@ pub struct View {
     pub login: LoginCheck,
     /// The JavaScript runtime for the login.
     pub js: JsState,
+    /// Active or recently finished MP3 download.
+    pub download: Option<crate::download::DownloadView>,
 }
 
 impl View {
@@ -492,6 +512,18 @@ enum TaskResult {
     },
     /// Deno was downloaded (or not).
     Js(Result<crate::jsruntime::JsRuntime, String>),
+    /// Live progress of an active MP3 download.
+    DownloadUpdate {
+        seq: u64,
+        view: crate::download::DownloadView,
+    },
+    /// One MP3 download batch finished (or failed / was cancelled).
+    DownloadDone {
+        seq: u64,
+        view: crate::download::DownloadView,
+        toast: String,
+        error: bool,
+    },
 }
 
 const PING_BURST: u8 = 8;
@@ -637,6 +669,22 @@ struct Engine {
     /// Batches of the user's playlists on their way to the queue. The next
     /// one goes when the one before it was sent.
     bulk: VecDeque<Vec<TrackInfo>>,
+    /// Active / queued MP3 downloads.
+    download_seq: u64,
+    download_cancel: Option<Arc<AtomicBool>>,
+    download_queue: VecDeque<DownloadBatch>,
+}
+
+enum DownloadBatch {
+    Single(crate::download::DownloadItem),
+    Playlist {
+        name: String,
+        songs: Vec<crate::download::DownloadItem>,
+    },
+    YoutubePlaylist {
+        name: String,
+        url: String,
+    },
 }
 
 async fn sleep_opt(at: Option<Instant>) {
@@ -773,6 +821,9 @@ impl Engine {
             recs_error: None,
             importing: 0,
             bulk: VecDeque::new(),
+            download_seq: 0,
+            download_cancel: None,
+            download_queue: VecDeque::new(),
         }
     }
 
@@ -1229,7 +1280,71 @@ impl Engine {
                 self.library.clear_history();
                 self.history_changed();
             }
-            Command::Shutdown => {}
+            Command::DownloadSong(item) => {
+                self.enqueue_download(DownloadBatch::Single(item));
+            }
+            Command::DownloadPlaylist(id) => {
+                if let Some(p) = self.library.get(id).cloned() {
+                    if !p.tracks.is_empty() {
+                        let songs = p
+                            .tracks
+                            .into_iter()
+                            .map(|s| crate::download::DownloadItem {
+                                youtube_id: s.youtube_id,
+                                title: s.title,
+                                channel: s.channel,
+                            })
+                            .collect();
+                        self.enqueue_download(DownloadBatch::Playlist {
+                            name: p.name,
+                            songs,
+                        });
+                    }
+                }
+            }
+            Command::DownloadQueue => {
+                if let Some(r) = &self.room {
+                    if !r.queue.is_empty() {
+                        let name = if self.solo || r.name.trim().is_empty() {
+                            strings::QUEUE.to_string()
+                        } else {
+                            r.name.clone()
+                        };
+                        let songs = r
+                            .queue
+                            .iter()
+                            .map(|t| crate::download::DownloadItem {
+                                youtube_id: t.youtube_id.clone(),
+                                title: t.title.clone(),
+                                channel: None,
+                            })
+                            .collect();
+                        self.enqueue_download(DownloadBatch::Playlist { name, songs });
+                    }
+                }
+            }
+            Command::DownloadYoutubePlaylist { name, url } => {
+                self.enqueue_download(DownloadBatch::YoutubePlaylist { name, url });
+            }
+            Command::CancelDownload => {
+                self.download_queue.clear();
+                if let Some(cancel) = &self.download_cancel {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Command::DismissDownload => {
+                if self.view.download.as_ref().is_some_and(|d| !d.active) {
+                    self.view.download = None;
+                }
+            }
+            Command::Toast(text) => {
+                self.toast(text, false);
+            }
+            Command::Shutdown => {
+                if let Some(cancel) = &self.download_cancel {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
         }
     }
 
@@ -1902,6 +2017,28 @@ impl Engine {
                     }
                 }
             },
+            TaskResult::DownloadUpdate { seq, view } => {
+                if seq == self.download_seq {
+                    self.view.download = Some(view);
+                }
+            }
+            TaskResult::DownloadDone {
+                seq,
+                view,
+                toast,
+                error,
+            } => {
+                if seq == self.download_seq {
+                    self.download_cancel = None;
+                    self.view.download = Some(view);
+                    if !toast.is_empty() {
+                        self.toast(toast, error);
+                    }
+                    if let Some(next) = self.download_queue.pop_front() {
+                        self.start_download(next);
+                    }
+                }
+            }
             TaskResult::Login { seq, result } => {
                 // Only the latest check counts (an earlier one may have
                 // checked a login that was replaced since).
@@ -3545,6 +3682,268 @@ impl Engine {
             self.op_started = Some(Instant::now());
             self.next_drift = None;
         }
+    }
+
+    // ----- MP3 downloads --------------------------------------------------------------
+
+    fn enqueue_download(&mut self, batch: DownloadBatch) {
+        if self.download_cancel.is_some() {
+            self.download_queue.push_back(batch);
+            self.toast(strings::DOWNLOAD_QUEUED, false);
+        } else {
+            self.start_download(batch);
+        }
+    }
+
+    fn start_download(&mut self, batch: DownloadBatch) {
+        use crate::download::{self, DownloadError, DownloadItem, DownloadStage, DownloadView};
+
+        self.download_seq += 1;
+        let seq = self.download_seq;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.download_cancel = Some(cancel.clone());
+
+        let (label, dest_dir, initial_total, initial_ids) = match &batch {
+            DownloadBatch::Single(item) => {
+                let mut ids = HashSet::new();
+                ids.insert(item.youtube_id.clone());
+                (item.title.clone(), download::dest_dir(None), 1usize, ids)
+            }
+            DownloadBatch::Playlist { name, songs } => {
+                let ids: HashSet<String> = songs.iter().map(|s| s.youtube_id.clone()).collect();
+                (
+                    name.clone(),
+                    download::dest_dir(Some(name)),
+                    songs.len(),
+                    ids,
+                )
+            }
+            DownloadBatch::YoutubePlaylist { name, .. } => (
+                name.clone(),
+                download::dest_dir(Some(name)),
+                0usize,
+                HashSet::new(),
+            ),
+        };
+
+        let initial_view = DownloadView {
+            active: true,
+            label: label.clone(),
+            current_song: match &batch {
+                DownloadBatch::Single(item) => Some(item.title.clone()),
+                _ => None,
+            },
+            stage: DownloadStage::Resolving,
+            done: 0,
+            total: initial_total,
+            failed: 0,
+            skipped: 0,
+            file_progress: None,
+            dest_dir: dest_dir.clone(),
+            active_ids: initial_ids,
+            summary: None,
+            had_error: false,
+        };
+        self.view.download = Some(initial_view.clone());
+
+        let resolver = self.resolver.clone();
+        let cache = self.cache.clone();
+        let tx = self.task_tx.clone();
+
+        tokio::spawn(async move {
+            let mut state = initial_view;
+            let emit = |st: &DownloadView| {
+                let _ = tx.send(TaskResult::DownloadUpdate {
+                    seq,
+                    view: st.clone(),
+                });
+            };
+
+            let (is_playlist, songs): (bool, Vec<DownloadItem>) = match batch {
+                DownloadBatch::Single(item) => (false, vec![item]),
+                DownloadBatch::Playlist { songs, .. } => (true, songs),
+                DownloadBatch::YoutubePlaylist { url, .. } => {
+                    state.stage = DownloadStage::Resolving;
+                    emit(&state);
+                    match resolver.metadata(&url).await {
+                        Ok(tracks) => {
+                            let items: Vec<DownloadItem> = tracks
+                                .into_iter()
+                                .map(|t| DownloadItem {
+                                    youtube_id: t.youtube_id,
+                                    title: t.title,
+                                    channel: None,
+                                })
+                                .collect();
+                            state.total = items.len();
+                            state.active_ids = items.iter().map(|s| s.youtube_id.clone()).collect();
+                            emit(&state);
+                            (true, items)
+                        }
+                        Err(e) => {
+                            let msg = format!("{} {e}", strings::DOWNLOAD_FAILED);
+                            state.active = false;
+                            state.stage = DownloadStage::Done;
+                            state.active_ids.clear();
+                            state.summary = Some(msg.clone());
+                            state.had_error = true;
+                            let _ = tx.send(TaskResult::DownloadDone {
+                                seq,
+                                view: state,
+                                toast: msg,
+                                error: true,
+                            });
+                            return;
+                        }
+                    }
+                }
+            };
+
+            if songs.is_empty() {
+                state.active = false;
+                state.stage = DownloadStage::Done;
+                state.active_ids.clear();
+                let msg = strings::NOTHING_FOUND.to_string();
+                state.summary = Some(msg.clone());
+                state.had_error = true;
+                let _ = tx.send(TaskResult::DownloadDone {
+                    seq,
+                    view: state,
+                    toast: msg,
+                    error: true,
+                });
+                return;
+            }
+
+            // Ensure ffmpeg is available for MP3 conversion (lazy one-time download).
+            let ffmpeg = if resolver.is_fake() {
+                Some(std::path::PathBuf::from("ffmpeg"))
+            } else if let Some(p) = download::find_ffmpeg() {
+                Some(p)
+            } else {
+                state.stage = DownloadStage::PreparingFfmpeg;
+                state.file_progress = Some(0.0);
+                emit(&state);
+                let tx_ff = tx.clone();
+                let mut ff_state = state.clone();
+                let installed = tokio::task::spawn_blocking(move || {
+                    download::install_ffmpeg(|done, total| {
+                        ff_state.file_progress = total
+                            .filter(|t| *t > 0)
+                            .map(|t| (done as f32 / t as f32).clamp(0.0, 1.0));
+                        let _ = tx_ff.send(TaskResult::DownloadUpdate {
+                            seq,
+                            view: ff_state.clone(),
+                        });
+                    })
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                match installed {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        tracing::warn!(
+                            "ffmpeg auto-install failed, falling back to raw audio: {e}"
+                        );
+                        None
+                    }
+                }
+            };
+
+            let mut downloaded = 0usize;
+            let mut skipped = 0usize;
+            let mut failed = 0usize;
+            let mut last_err: Option<String> = None;
+            let mut cancelled = false;
+            let total = songs.len();
+
+            for (i, item) in songs.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                state.current_song = Some(item.title.clone());
+                state.stage = DownloadStage::Resolving;
+                state.file_progress = None;
+                emit(&state);
+
+                let tx_song = tx.clone();
+                let mut prog_state = state.clone();
+                let pos = is_playlist.then_some((i, total));
+                let res = download::download_one(
+                    &resolver,
+                    cache.as_ref(),
+                    ffmpeg.as_deref(),
+                    item,
+                    &dest_dir,
+                    pos,
+                    &cancel,
+                    move |stage, frac| {
+                        prog_state.stage = stage;
+                        prog_state.file_progress = frac;
+                        let _ = tx_song.send(TaskResult::DownloadUpdate {
+                            seq,
+                            view: prog_state.clone(),
+                        });
+                    },
+                )
+                .await;
+
+                state.active_ids.remove(&item.youtube_id);
+                match res {
+                    Ok(true) => {
+                        downloaded += 1;
+                        state.done += 1;
+                    }
+                    Ok(false) => {
+                        skipped += 1;
+                        state.skipped += 1;
+                        state.done += 1;
+                    }
+                    Err(DownloadError::Cancelled) => {
+                        cancelled = true;
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(id = %item.youtube_id, "download failed: {e}");
+                        failed += 1;
+                        state.failed += 1;
+                        last_err = Some(e.to_string());
+                    }
+                }
+                emit(&state);
+            }
+
+            state.active = false;
+            state.stage = DownloadStage::Done;
+            state.current_song = None;
+            state.file_progress = Some(1.0);
+            state.active_ids.clear();
+
+            let (summary, error) = if cancelled {
+                (strings::DOWNLOAD_CANCELLED.to_string(), false)
+            } else if !is_playlist && downloaded == 1 {
+                (strings::download_single_done(&label), false)
+            } else if !is_playlist && failed > 0 {
+                let reason = last_err.unwrap_or_default();
+                (format!("{} {reason}", strings::DOWNLOAD_FAILED), true)
+            } else {
+                let mut msg = strings::download_batch_done(downloaded, skipped, failed);
+                if ffmpeg.is_none() && downloaded > 0 {
+                    msg.push_str(" (izvorni format)");
+                }
+                (msg, downloaded == 0 && skipped == 0 && failed > 0)
+            };
+
+            state.summary = Some(summary.clone());
+            state.had_error = error;
+            let _ = tx.send(TaskResult::DownloadDone {
+                seq,
+                view: state,
+                toast: summary,
+                error,
+            });
+        });
     }
 }
 
