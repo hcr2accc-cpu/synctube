@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{State, WebSocketUpgrade};
-use axum::response::IntoResponse;
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use axum::Router;
 use tokio::net::TcpListener;
@@ -129,7 +130,7 @@ impl AppState {
     }
 }
 
-/// Builds the HTTP router (`/health` and `/ws`).
+/// Builds the HTTP router (web client at `/`, `/health`, and `/ws`).
 pub fn app(config: Config) -> Router {
     let state = AppState(Arc::new(Inner {
         config,
@@ -138,13 +139,38 @@ pub fn app(config: Config) -> Router {
     }));
     Router::new()
         .route("/", get(root))
+        .route("/manifest.json", get(manifest))
+        .route("/icon.svg", get(icon))
         .route("/health", get(health))
         .route("/ws", get(ws_handler))
         .with_state(state)
 }
 
-async fn root() -> &'static str {
-    "SyncTube server. WebSocket endpoint: /ws"
+const WEB_HTML: &str = include_str!("../web/index.html");
+const WEB_MANIFEST: &str = include_str!("../web/manifest.json");
+const WEB_ICON: &str = include_str!("../web/icon.svg");
+
+async fn root() -> Html<&'static str> {
+    Html(WEB_HTML)
+}
+
+async fn manifest() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        WEB_MANIFEST,
+    )
+}
+
+async fn icon() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+        WEB_ICON,
+    )
 }
 
 async fn health() -> &'static str {

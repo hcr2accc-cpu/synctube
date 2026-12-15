@@ -1171,3 +1171,33 @@ async fn solo_member_gets_zero_lead_time() {
         after
     );
 }
+
+#[tokio::test]
+async fn web_client_endpoints_serve_html_and_manifest() {
+    let (_, addr) = start(fast_cfg()).await;
+    for (path, expect_ct, expect_body) in [
+        ("/", "text/html", "SyncTube Web"),
+        (
+            "/manifest.json",
+            "application/manifest+json",
+            "\"SyncTube\"",
+        ),
+        ("/icon.svg", "image/svg+xml", "<svg"),
+    ] {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut buf = String::new();
+        s.read_to_string(&mut buf).await.unwrap();
+        assert!(buf.starts_with("HTTP/1.1 200 OK"), "{path}: {buf}");
+        assert!(
+            buf.to_ascii_lowercase().contains(expect_ct),
+            "{path}: {buf}"
+        );
+        assert!(buf.contains(expect_body), "{path}: missing {expect_body}");
+    }
+}

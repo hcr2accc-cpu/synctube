@@ -11,6 +11,7 @@ Slušaj YouTube muziku zajedno sa ekipom, u isto vreme. Neko ubaci link (pesmu i
 | **Windows** | [synctube.exe](https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube.exe): preuzmi i pokreni. |
 | **Linux** (x86_64) | [synctube-linux-x86_64.tar.gz](https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube-linux-x86_64.tar.gz): treba ti `mpv`, vidi [LINUX.md](LINUX.md). |
 | **Android** | [synctube.apk](https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube.apk): pri instalaciji dozvoli instaliranje iz ovog izvora. |
+| **Web / iPhone (iOS)** | Otvori adresu svog servera direktno u browseru (`https://…onrender.com`, umesto `wss://…/ws`). Radi bez instalacije, a na iPhone-u možeš i *Add to Home Screen*. |
 
 Spisak svih verzija i šta je novo: [Releases](https://github.com/hcr2accc-cpu/synctube/releases).
 
@@ -29,13 +30,14 @@ Ako piše „Budim server…“, sačekaj: server spava kad ga niko ne koristi, 
 Pošalji im tri stvari:
 
 1. **Link za preuzimanje**: ovu stranicu (`https://github.com/hcr2accc-cpu/synctube`), ili direktno [synctube.exe](https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube.exe) za Windows.
-2. **Adresu servera** (počinje sa `wss://` i završava se sa `/ws`). Pošalji je **privatno**, porukom, a ne javno: ko ima adresu, može da uđe na server.
+2. **Adresu servera** (počinje sa `wss://` i završava se sa `/ws` za aplikaciju, ili `https://…` za web verziju u browseru / na iPhone-u). Pošalji je **privatno**, porukom, a ne javno: ko ima adresu, može da uđe na server.
 3. **Ime sobe** i **lozinku**, ako je imate.
 
 Primer poruke:
 
 > Skini SyncTube: https://github.com/hcr2accc-cpu/synctube/releases/latest/download/synctube.exe
-> Pod „Napredno“ nalepi adresu servera: `wss://…/ws`
+> Ili otvori u browseru (iPhone / bez instalacije): `https://…onrender.com/?room=ekipa`
+> Pod „Napredno“ u aplikaciji nalepi adresu servera: `wss://…/ws`
 > Soba: `ekipa`, lozinka: `…`
 
 Svi koji uđu u istu sobu slušaju isto. Kad izađe nova verzija, svako na ekranu za ulazak u sobu dobije dugme **Ažuriraj**, pa ne mora ništa ponovo da preuzima.

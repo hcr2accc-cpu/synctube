@@ -1,0 +1,1365 @@
+<!doctype html>
+<html lang="sr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1014">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>SyncTube</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.json">
+<style>
+  :root {
+    --bg: #0f1014;
+    --panel: #171920;
+    --card: #1f222c;
+    --card-hover: #272b37;
+    --border: #2a2e3b;
+    --text: #f3f4f8;
+    --dim: #9aa0b2;
+    --faint: #6c7285;
+    --accent: #7c6cff;
+    --accent-hover: #8f82ff;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    min-height: 100dvh;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .hidden { display: none !important; }
+
+  /* Connect screen */
+  #connect-screen {
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .connect-card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 24px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .brand img { width: 32px; height: 32px; }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  .connect-card h2 { margin: 0 0 14px; font-size: 22px; font-weight: 700; }
+  .field { margin-bottom: 12px; }
+  .field label {
+    display: block;
+    font-size: 12.5px;
+    color: var(--dim);
+    margin-bottom: 5px;
+  }
+  .field input {
+    width: 100%;
+    padding: 11px 13px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    font-size: 15px;
+    outline: none;
+  }
+  .field input:focus { border-color: var(--accent); }
+  .btn-primary {
+    width: 100%;
+    padding: 12px 16px;
+    border: none;
+    border-radius: 12px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 15.5px;
+    font-weight: 600;
+    margin-top: 6px;
+  }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-primary:disabled { opacity: 0.55; cursor: default; }
+  .error-text {
+    margin-top: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: rgba(248, 113, 113, 0.12);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    color: var(--bad);
+    font-size: 13.5px;
+  }
+  .connect-note {
+    margin-top: 14px;
+    font-size: 12px;
+    color: var(--faint);
+    line-height: 1.45;
+  }
+
+  /* Room screen */
+  #room-screen {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 12px 14px calc(24px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .topbar img { width: 26px; height: 26px; flex-shrink: 0; }
+  .room-meta { flex: 1; min-width: 0; }
+  .room-title {
+    font-size: 18px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .conn-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--dim);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--faint);
+    flex-shrink: 0;
+  }
+  .dot.good { background: var(--good); }
+  .dot.warn { background: var(--warn); }
+  .dot.bad { background: var(--bad); }
+  .pill-btn {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 13px;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .pill-btn:hover { background: var(--card-hover); }
+
+  /* Player card */
+  .player-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .yt-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border-radius: 11px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  #yt-player {
+    width: 100%;
+    height: 100%;
+  }
+  .yt-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: var(--card);
+    color: var(--dim);
+    font-size: 14px;
+    text-align: center;
+    padding: 16px;
+  }
+  .autoplay-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(124, 108, 255, 0.16);
+    border: 1px solid rgba(124, 108, 255, 0.45);
+    font-size: 13.5px;
+  }
+  .autoplay-banner button {
+    border: none;
+    border-radius: 9px;
+    background: var(--accent);
+    color: #fff;
+    padding: 7px 14px;
+    font-weight: 600;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  .now-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .now-info { flex: 1; min-width: 0; }
+  .now-title {
+    font-size: 17px;
+    font-weight: 650;
+    line-height: 1.3;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .now-sub {
+    margin-top: 3px;
+    font-size: 12.5px;
+    color: var(--dim);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .status-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .seek-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .seek-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--accent);
+    height: 24px;
+    margin: 0;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .transport {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+  }
+  .icon-btn:hover { background: var(--card-hover); }
+  .icon-btn:disabled { opacity: 0.4; cursor: default; }
+  .play-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-size: 19px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .play-btn:hover { background: var(--accent-hover); }
+  .play-btn:disabled { opacity: 0.45; cursor: default; }
+  .vol-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--dim);
+  }
+  .vol-wrap input[type="range"] {
+    width: 90px;
+    accent-color: var(--accent);
+  }
+
+  /* Add bar */
+  .add-form {
+    display: flex;
+    gap: 8px;
+  }
+  .add-form input {
+    flex: 1;
+    min-width: 0;
+    padding: 11px 13px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    font-size: 14.5px;
+    outline: none;
+  }
+  .add-form input:focus { border-color: var(--accent); }
+  .add-form button {
+    padding: 0 16px;
+    border-radius: 11px;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .add-form button:hover { background: var(--accent-hover); }
+
+  /* Queue */
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13.5px;
+    color: var(--dim);
+    padding: 2px 4px;
+  }
+  .queue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .q-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px;
+    border-radius: 11px;
+    background: var(--panel);
+    border: 1px solid transparent;
+  }
+  .q-row.current {
+    background: rgba(124, 108, 255, 0.14);
+    border-color: rgba(124, 108, 255, 0.38);
+  }
+  .q-num {
+    width: 22px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--faint);
+    flex-shrink: 0;
+  }
+  .q-row.current .q-num { color: var(--accent); font-weight: 700; }
+  .q-thumb {
+    width: 60px;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 6px;
+    background: var(--card);
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  .q-info {
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+  }
+  .q-title {
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .q-meta {
+    font-size: 12px;
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .q-act {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 15px;
+  }
+  .q-act:hover { background: var(--card-hover); color: var(--text); }
+  .q-act.del:hover { color: var(--bad); }
+  .empty-queue {
+    text-align: center;
+    padding: 28px 16px;
+    color: var(--dim);
+    font-size: 14px;
+    background: var(--panel);
+    border-radius: 12px;
+    border: 1px dashed var(--border);
+  }
+
+  /* Members drawer / panel */
+  .members-panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .member-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--card);
+    font-size: 12.5px;
+  }
+
+  /* Toasts */
+  #toasts {
+    position: fixed;
+    left: 50%;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: min(92vw, 380px);
+    pointer-events: none;
+  }
+  .toast {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 10px;
+    padding: 10px 13px;
+    font-size: 13px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    word-break: break-word;
+  }
+  .toast.err { border-left-color: var(--bad); color: var(--bad); }
+</style>
+</head>
+<body>
+
+<div id="connect-screen">
+  <form class="connect-card" id="connect-form">
+    <div class="brand">
+      <img src="/icon.svg" alt="">
+      <h1>SyncTube Web</h1>
+    </div>
+    <h2>Poveži se sa ekipom</h2>
+    <div class="field">
+      <label for="inp-room">Soba</label>
+      <input id="inp-room" placeholder="npr. ekipa" autocomplete="off" required>
+    </div>
+    <div class="field">
+      <label for="inp-name">Nadimak</label>
+      <input id="inp-name" placeholder="kako da te zovu" autocomplete="off" required>
+    </div>
+    <div class="field">
+      <label for="inp-pass">Lozinka (opciono)</label>
+      <input id="inp-pass" type="password" placeholder="Ako soba ima lozinku">
+    </div>
+    <button class="btn-primary" id="btn-connect" type="submit">Poveži se</button>
+    <div id="connect-err" class="error-text hidden"></div>
+    <div class="connect-note">
+      Radi direktno u browseru (uključujući iPhone / Safari) u istoj sobi sa desktop i Android aplikacijama.
+    </div>
+  </form>
+</div>
+
+<div id="room-screen" class="hidden">
+  <div class="topbar">
+    <img src="/icon.svg" alt="">
+    <div class="room-meta">
+      <div class="room-title" id="room-name">Soba</div>
+      <div class="conn-line">
+        <span class="dot" id="conn-dot"></span>
+        <span id="conn-text">Povezivanje…</span>
+      </div>
+    </div>
+    <button class="pill-btn" id="btn-members" type="button">U sobi: 0</button>
+    <button class="pill-btn" id="btn-leave" type="button">Izađi</button>
+  </div>
+
+  <div id="members-panel" class="members-panel hidden"></div>
+
+  <div class="player-card">
+    <div class="yt-wrap">
+      <div id="yt-player"></div>
+      <div id="yt-empty" class="yt-empty">
+        <strong>Ništa ne svira</strong>
+        <span>Nalepi YouTube link ispod da pokreneš muziku.</span>
+      </div>
+    </div>
+
+    <div id="autoplay-banner" class="autoplay-banner hidden">
+      <span>Browser je blokirao automatski zvuk.</span>
+      <button id="btn-unblock" type="button">Pokreni zvuk</button>
+    </div>
+
+    <div class="now-head">
+      <div class="now-info">
+        <div class="now-title" id="now-title">Ništa ne svira</div>
+        <div class="now-sub">
+          <span id="now-by"></span>
+          <span class="status-tag">
+            <span class="dot" id="sync-dot"></span>
+            <span id="sync-text">Spremno</span>
+          </span>
+        </div>
+      </div>
+      <button class="icon-btn" id="btn-copy-cur" type="button" title="Kopiraj YouTube link" disabled>&#128279;</button>
+    </div>
+
+    <div class="seek-row">
+      <span id="time-cur">0:00</span>
+      <input id="seek-slider" type="range" min="0" max="100" value="0" disabled>
+      <span id="time-dur">--:--</span>
+    </div>
+
+    <div class="controls">
+      <div class="transport">
+        <button class="icon-btn" id="btn-prev" type="button" title="Prethodna" disabled>&#9198;</button>
+        <button class="play-btn" id="btn-play" type="button" title="Pusti / Pauza" disabled>&#9654;</button>
+        <button class="icon-btn" id="btn-next" type="button" title="Sledeća" disabled>&#9197;</button>
+      </div>
+      <div class="vol-wrap">
+        <span>&#128266;</span>
+        <input id="vol-slider" type="range" min="0" max="100" value="80">
+        <span id="vol-pct">80%</span>
+      </div>
+    </div>
+  </div>
+
+  <form class="add-form" id="add-form">
+    <input id="inp-link" placeholder="Nalepi YouTube link (youtube.com / youtu.be)…" autocomplete="off">
+    <button type="submit">Dodaj</button>
+  </form>
+
+  <div class="section-head">
+    <span id="queue-count">Red pesama (0)</span>
+    <span>Klikni na pesmu da je pustiš</span>
+  </div>
+  <div id="queue-list" class="queue-list"></div>
+</div>
+
+<div id="toasts"></div>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  // Saved form defaults + optional ?room= invite param
+  const params = new URLSearchParams(location.search);
+  $('inp-room').value = params.get('room') || localStorage.getItem('st_room') || '';
+  $('inp-name').value = localStorage.getItem('st_name') || '';
+  const savedVol = Number(localStorage.getItem('st_vol'));
+  let volume = Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 100 ? savedVol : 80;
+  $('vol-slider').value = String(volume);
+  $('vol-pct').textContent = volume + '%';
+
+  // Connection & room state
+  let ws = null;
+  let creds = null;
+  let joined = false;
+  let manualLeave = false;
+  let reconnectTimer = null;
+  let reconnectDelay = 1500;
+  let room = null;
+  let members = [];
+  let me = null;
+
+  // Clock sync (mirrors shared/src/sync.rs)
+  let clockOffsetMs = 0;
+  let clockSynced = false;
+  let rttMs = null;
+  let clockSamples = [];
+  let pingTimer = null;
+  const localMs = () => Math.round(performance.now());
+  const serverNow = () => Math.max(0, localMs() + clockOffsetMs);
+
+  // YouTube IFrame Player state
+  let ytApiReady = false;
+  let player = null;
+  let playerReady = false;
+  let loadedVideoId = null;
+  let appliedVersion = null;
+  let readySentVersion = null;
+  let endedSentVersion = null;
+  let unpauseTimer = null;
+  let lastCorrectiveSeek = 0;
+  let seekingSlider = false;
+  let seekHold = null; // { targetMs, at }
+  let reportedDurations = new Set();
+
+  window.onYouTubeIframeAPIReady = () => {
+    ytApiReady = true;
+    if (joined) ensurePlayer();
+  };
+
+  function ensurePlayer() {
+    if (player || !ytApiReady || !window.YT || !YT.Player) return;
+    player = new YT.Player('yt-player', {
+      height: '100%',
+      width: '100%',
+      playerVars: {
+        playsinline: 1,
+        rel: 0,
+        modestbranding: 1,
+        controls: 1,
+        origin: location.origin,
+      },
+      events: {
+        onReady: () => {
+          playerReady = true;
+          try { player.setVolume(volume); } catch (_) {}
+          reconcile();
+        },
+        onStateChange: (e) => onPlayerState(e.data),
+        onError: () => {
+          toast('YouTube ne može da pusti ovu pesmu u browseru.', true);
+          sendEnded();
+        },
+      },
+    });
+  }
+
+  function currentTrack() {
+    if (!room || room.playback.track_index == null) return null;
+    return room.queue[room.playback.track_index] || null;
+  }
+
+  function expectedPosMs(pb) {
+    if (pb.status === 'Playing') {
+      return pb.anchor_position_ms + Math.max(0, serverNow() - pb.anchor_server_ms);
+    }
+    return pb.anchor_position_ms;
+  }
+
+  function clearUnpause() {
+    if (unpauseTimer) {
+      clearTimeout(unpauseTimer);
+      unpauseTimer = null;
+    }
+  }
+
+  function send(obj) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(obj));
+    }
+  }
+
+  function sendReady(version) {
+    if (readySentVersion === version) return;
+    readySentVersion = version;
+    send({ type: 'Ready', version });
+  }
+
+  function sendEnded() {
+    if (!room) return;
+    const v = room.playback.version;
+    if (endedSentVersion === v) return;
+    endedSentVersion = v;
+    send({ type: 'Ended', version: v });
+  }
+
+  function onPlayerState(state) {
+    if (!room || !playerReady) return;
+    const track = currentTrack();
+    if (!track) return;
+
+    // Report duration to the room if it was unknown
+    if (track.duration_ms == null && !reportedDurations.has(track.youtube_id)) {
+      const dur = player.getDuration ? player.getDuration() : 0;
+      if (dur > 0) {
+        reportedDurations.add(track.youtube_id);
+        send({ type: 'Duration', youtube_id: track.youtube_id, duration_ms: Math.round(dur * 1000) });
+      }
+    }
+
+    if (state === YT.PlayerState.PLAYING) {
+      $('autoplay-banner').classList.add('hidden');
+      if (room.waiting_for_ready) {
+        sendReady(room.playback.version);
+      }
+    } else if (state === YT.PlayerState.CUED || state === YT.PlayerState.PAUSED) {
+      if (room.waiting_for_ready) {
+        sendReady(room.playback.version);
+      }
+    } else if (state === YT.PlayerState.ENDED) {
+      sendEnded();
+    }
+    updateSyncStatus();
+  }
+
+  function reconcile() {
+    if (!room) return;
+    const track = currentTrack();
+    $('yt-empty').classList.toggle('hidden', !!track);
+
+    if (!track || room.playback.status === 'Stopped') {
+      clearUnpause();
+      loadedVideoId = null;
+      appliedVersion = room.playback.version;
+      if (playerReady && player) {
+        try { player.stopVideo(); } catch (_) {}
+      }
+      updateSyncStatus();
+      return;
+    }
+
+    ensurePlayer();
+    if (!playerReady || !player) return;
+
+    const pb = room.playback;
+    const trackChanged = loadedVideoId !== track.youtube_id;
+    const versionChanged = appliedVersion !== pb.version;
+
+    if (!trackChanged && !versionChanged) return;
+
+    clearUnpause();
+    appliedVersion = pb.version;
+    if (trackChanged) {
+      endedSentVersion = null;
+      readySentVersion = null;
+      loadedVideoId = track.youtube_id;
+    }
+
+    const expMs = expectedPosMs(pb);
+    const startSec = Math.max(0, expMs / 1000);
+
+    if (pb.status === 'Paused') {
+      if (trackChanged) {
+        player.cueVideoById({ videoId: track.youtube_id, startSeconds: startSec });
+      } else {
+        player.pauseVideo();
+        const curSec = player.getCurrentTime ? player.getCurrentTime() : 0;
+        if (Math.abs(curSec - startSec) > 0.5) {
+          player.seekTo(startSec, true);
+        }
+      }
+      if (room.waiting_for_ready) {
+        sendReady(pb.version);
+      }
+      updateSyncStatus();
+      return;
+    }
+
+    // Playing
+    const waitMs = pb.anchor_server_ms - serverNow();
+    if (trackChanged) {
+      if (waitMs > 150) {
+        player.cueVideoById({ videoId: track.youtube_id, startSeconds: pb.anchor_position_ms / 1000 });
+        if (room.waiting_for_ready) sendReady(pb.version);
+        unpauseTimer = setTimeout(() => {
+          if (playerReady && room && room.playback.version === pb.version && room.playback.status === 'Playing') {
+            player.playVideo();
+            checkAutoplayBlocked();
+          }
+        }, waitMs);
+      } else {
+        player.loadVideoById({ videoId: track.youtube_id, startSeconds: startSec });
+        if (room.waiting_for_ready) sendReady(pb.version);
+        checkAutoplayBlocked();
+      }
+    } else if (waitMs > 150) {
+      player.pauseVideo();
+      player.seekTo(pb.anchor_position_ms / 1000, true);
+      if (room.waiting_for_ready) sendReady(pb.version);
+      unpauseTimer = setTimeout(() => {
+        if (playerReady && room && room.playback.version === pb.version && room.playback.status === 'Playing') {
+          player.playVideo();
+          checkAutoplayBlocked();
+        }
+      }, waitMs);
+    } else {
+      const curSec = player.getCurrentTime ? player.getCurrentTime() : 0;
+      if (Math.abs(curSec - startSec) > 0.8) {
+        player.seekTo(startSec, true);
+      }
+      player.playVideo();
+      if (room.waiting_for_ready) sendReady(pb.version);
+      checkAutoplayBlocked();
+    }
+    updateSyncStatus();
+  }
+
+  function checkAutoplayBlocked() {
+    setTimeout(() => {
+      if (!playerReady || !player || !room || room.playback.status !== 'Playing' || room.waiting_for_ready) return;
+      const st = player.getPlayerState ? player.getPlayerState() : -1;
+      if (st === YT.PlayerState.UNSTARTED || st === YT.PlayerState.CUED || st === YT.PlayerState.PAUSED) {
+        $('autoplay-banner').classList.remove('hidden');
+      }
+    }, 1200);
+  }
+
+  // Periodic drift correction + UI seek bar tick
+  setInterval(() => {
+    if (!room) return;
+    const track = currentTrack();
+    if (!track) return;
+
+    let durMs = track.duration_ms || 0;
+    if (!durMs && playerReady && player && player.getDuration) {
+      const d = player.getDuration();
+      if (d > 0) durMs = Math.round(d * 1000);
+    }
+
+    let posMs = expectedPosMs(room.playback);
+    if (playerReady && player && player.getCurrentTime) {
+      const st = player.getPlayerState ? player.getPlayerState() : -1;
+      if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.PAUSED || st === YT.PlayerState.BUFFERING) {
+        posMs = Math.round(player.getCurrentTime() * 1000);
+      }
+    }
+
+    // Drift correction while playing (only when not buffering/waiting)
+    if (
+      playerReady &&
+      player &&
+      room.playback.status === 'Playing' &&
+      !room.waiting_for_ready &&
+      !unpauseTimer &&
+      serverNow() >= room.playback.anchor_server_ms
+    ) {
+      const st = player.getPlayerState ? player.getPlayerState() : -1;
+      if (st === YT.PlayerState.PLAYING) {
+        const expMs = expectedPosMs(room.playback);
+        const driftMs = posMs - expMs;
+        if (Math.abs(driftMs) > 1200 && performance.now() - lastCorrectiveSeek > 3000) {
+          if (!durMs || expMs + 1500 < durMs) {
+            lastCorrectiveSeek = performance.now();
+            player.seekTo(expMs / 1000, true);
+          }
+        }
+        send({ type: 'Status', loading: false, drift_ms: Math.max(-10000, Math.min(10000, Math.round(driftMs))) });
+      } else if (st === YT.PlayerState.BUFFERING) {
+        send({ type: 'Status', loading: true, drift_ms: null });
+      }
+    }
+
+    if (seekHold) {
+      if (performance.now() - seekHold.at < 1500 && Math.abs(posMs - seekHold.targetMs) > 1200) {
+        posMs = seekHold.targetMs;
+      } else {
+        seekHold = null;
+      }
+    }
+
+    if (!seekingSlider) {
+      const slider = $('seek-slider');
+      if (durMs > 0) {
+        slider.disabled = false;
+        slider.max = String(durMs);
+        slider.value = String(Math.min(durMs, Math.max(0, posMs)));
+        $('time-cur').textContent = fmtTime(posMs);
+        $('time-dur').textContent = fmtTime(durMs);
+      } else {
+        slider.disabled = true;
+        slider.value = '0';
+        $('time-cur').textContent = fmtTime(posMs);
+        $('time-dur').textContent = '--:--';
+      }
+    }
+    updateSyncStatus();
+  }, 500);
+
+  // Clock sync burst
+  function startClockBurst() {
+    clockSamples = [];
+    let count = 0;
+    const burst = () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN || count >= 8) return;
+      count++;
+      send({ type: 'Ping', client_ms: localMs() });
+      setTimeout(burst, 100);
+    };
+    burst();
+    if (pingTimer) clearInterval(pingTimer);
+    pingTimer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        send({ type: 'Ping', client_ms: localMs() });
+      }
+    }, 30000);
+  }
+
+  function handlePong(clientSendMs, serverMs) {
+    const recv = localMs();
+    if (recv < clientSendMs) return;
+    clockSamples.push({ send: clientSendMs, server: serverMs, recv });
+    if (clockSamples.length > 16) clockSamples.shift();
+    const sorted = [...clockSamples].sort((a, b) => (a.recv - a.send) - (b.recv - b.send));
+    const take = Math.max(1, Math.min(4, Math.floor(sorted.length / 4) || 1));
+    const best = sorted.slice(0, take);
+    const offsets = best.map((s) => s.server - Math.round((s.send + s.recv) / 2)).sort((a, b) => a - b);
+    const mid = Math.floor(offsets.length / 2);
+    clockOffsetMs = offsets.length % 2 === 1 ? offsets[mid] : Math.round((offsets[mid - 1] + offsets[mid]) / 2);
+    rttMs = best[0].recv - best[0].send;
+    clockSynced = true;
+    updateConnLine();
+  }
+
+  // WebSocket lifecycle
+  function connect() {
+    if (!creds) return;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (ws) { try { ws.close(); } catch (_) {} }
+
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${location.host}/ws`;
+    setConn('warn', 'Povezivanje…');
+    $('btn-connect').disabled = true;
+    $('connect-err').classList.add('hidden');
+
+    ws = new WebSocket(url);
+    ws.onopen = () => {
+      reconnectDelay = 1500;
+      send({
+        type: 'Join',
+        room: creds.room,
+        password: creds.password || null,
+        name: creds.name,
+      });
+    };
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      onMessage(msg);
+    };
+    ws.onerror = () => {};
+    ws.onclose = () => {
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      if (manualLeave) return;
+      if (!joined) {
+        $('btn-connect').disabled = false;
+        showConnectError('Veza sa serverom nije uspela. Pokušaj ponovo.');
+        return;
+      }
+      setConn('warn', 'Veza prekinuta, ponovno povezivanje…');
+      reconnectTimer = setTimeout(connect, reconnectDelay);
+      reconnectDelay = Math.min(10000, Math.round(reconnectDelay * 1.5));
+    };
+  }
+
+  function onMessage(msg) {
+    switch (msg.type) {
+      case 'Welcome':
+        joined = true;
+        me = msg.you;
+        room = msg.room_state;
+        clockOffsetMs = msg.server_ms - localMs();
+        $('connect-screen').classList.add('hidden');
+        $('room-screen').classList.remove('hidden');
+        $('btn-connect').disabled = false;
+        ensurePlayer();
+        startClockBurst();
+        renderRoom();
+        reconcile();
+        updateConnLine();
+        break;
+      case 'State':
+        room = msg.room_state;
+        renderRoom();
+        reconcile();
+        break;
+      case 'Members':
+        members = msg.list || [];
+        renderMembers();
+        break;
+      case 'Pong':
+        handlePong(msg.client_ms, msg.server_ms);
+        break;
+      case 'ResolveRequest':
+        resolveAndSend(msg.request_id, msg.url);
+        break;
+      case 'Toast':
+        toast(msg.message, false);
+        break;
+      case 'Error':
+        toast(msg.message, true);
+        break;
+      case 'Rejected':
+        manualLeave = true;
+        joined = false;
+        if (ws) try { ws.close(); } catch (_) {}
+        $('room-screen').classList.add('hidden');
+        $('connect-screen').classList.remove('hidden');
+        $('btn-connect').disabled = false;
+        showConnectError(msg.message);
+        break;
+    }
+  }
+
+  async function resolveAndSend(requestId, url) {
+    const id = parseYoutubeVideoId(url);
+    if (!id) {
+      toast('U web verziji podržani su pojedinačni YouTube linkovi.', true);
+      return;
+    }
+    let title = id;
+    try {
+      const resp = await fetch(`https://noembed.com/embed?url=${encodeURIComponent('https://www.youtube.com/watch?v=' + id)}`);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && typeof data.title === 'string' && data.title.trim()) {
+          title = data.title.trim();
+        }
+      }
+    } catch (_) {}
+    send({
+      type: 'AddResolved',
+      request_id: requestId,
+      tracks: [{ youtube_id: id, title, duration_ms: null }],
+    });
+  }
+
+  function parseYoutubeVideoId(raw) {
+    const s = (raw || '').trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+    let u;
+    try { u = new URL(s.startsWith('http') ? s : 'https://' + s); } catch (_) { return null; }
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    let id = null;
+    if (host === 'youtu.be') {
+      id = u.pathname.slice(1).split('/')[0];
+    } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
+      if (u.pathname === '/watch') id = u.searchParams.get('v');
+      else if (u.pathname.startsWith('/shorts/') || u.pathname.startsWith('/embed/') || u.pathname.startsWith('/live/')) {
+        id = u.pathname.split('/')[2];
+      }
+    }
+    return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  }
+
+  function watchUrl(id) {
+    return `https://www.youtube.com/watch?v=${id}`;
+  }
+
+  function copyLink(id) {
+    const url = watchUrl(id);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => toast('Link kopiran: ' + url)).catch(() => fallbackCopy(url));
+    } else {
+      fallbackCopy(url);
+    }
+  }
+
+  function fallbackCopy(url) {
+    const ta = document.createElement('textarea');
+    ta.value = url;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast('Link kopiran: ' + url); } catch (_) { toast(url, false); }
+    document.body.removeChild(ta);
+  }
+
+  function fmtTime(ms) {
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const pad = (n) => (n < 10 ? '0' + n : String(n));
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  }
+
+  function setConn(kind, text) {
+    $('conn-dot').className = 'dot ' + kind;
+    $('conn-text').textContent = text;
+  }
+
+  function updateConnLine() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const parts = ['Povezano'];
+    if (rttMs != null) parts.push(`ping ${rttMs} ms`);
+    if (!clockSynced) parts.push('usklađujem sat…');
+    setConn('good', parts.join(' · '));
+  }
+
+  function updateSyncStatus() {
+    const dot = $('sync-dot');
+    const txt = $('sync-text');
+    if (!room || !currentTrack()) {
+      dot.className = 'dot';
+      txt.textContent = 'Zaustavljeno';
+      return;
+    }
+    if (room.waiting_for_ready) {
+      dot.className = 'dot warn';
+      txt.textContent = 'Čekam ostale…';
+    } else if (room.playback.status === 'Paused') {
+      dot.className = 'dot';
+      txt.textContent = 'Pauzirano';
+    } else if (playerReady && player && player.getPlayerState && player.getPlayerState() === YT.PlayerState.BUFFERING) {
+      dot.className = 'dot warn';
+      txt.textContent = 'Baferovanje…';
+    } else if (room.playback.status === 'Playing') {
+      dot.className = 'dot good';
+      txt.textContent = 'Sinhronizovano';
+    } else {
+      dot.className = 'dot';
+      txt.textContent = 'Spremno';
+    }
+  }
+
+  function renderRoom() {
+    if (!room) return;
+    $('room-name').textContent = room.name;
+    const track = currentTrack();
+    const hasTrack = !!track;
+    const playing = room.playback.status === 'Playing' || room.waiting_for_ready;
+
+    $('now-title').textContent = track ? track.title : 'Ništa ne svira';
+    $('now-by').textContent = track && track.added_by ? `dodao/la ${track.added_by}` : '';
+    $('btn-prev').disabled = !hasTrack;
+    $('btn-next').disabled = !hasTrack;
+    $('btn-play').disabled = !hasTrack && room.queue.length === 0;
+    $('btn-play').innerHTML = playing ? '&#10074;&#10074;' : '&#9654;';
+    $('btn-copy-cur').disabled = !hasTrack;
+
+    // Queue
+    const list = $('queue-list');
+    list.textContent = '';
+    $('queue-count').textContent = `Red pesama (${room.queue.length})`;
+    if (room.queue.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-queue';
+      empty.textContent = 'Red je prazan. Nalepi YouTube link iznad.';
+      list.appendChild(empty);
+      return;
+    }
+    room.queue.forEach((t, idx) => {
+      const isCur = room.playback.track_index === idx;
+      const row = document.createElement('div');
+      row.className = 'q-row' + (isCur ? ' current' : '');
+
+      const num = document.createElement('div');
+      num.className = 'q-num';
+      num.textContent = isCur ? '♪' : String(idx + 1);
+
+      const img = document.createElement('img');
+      img.className = 'q-thumb';
+      img.src = `https://i.ytimg.com/vi/${t.youtube_id}/mqdefault.jpg`;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.onclick = () => send({ type: 'PlayTrack', track_id: t.id });
+
+      const info = document.createElement('div');
+      info.className = 'q-info';
+      info.onclick = () => send({ type: 'PlayTrack', track_id: t.id });
+
+      const title = document.createElement('div');
+      title.className = 'q-title';
+      title.textContent = t.title;
+
+      const meta = document.createElement('div');
+      meta.className = 'q-meta';
+      const metaParts = [];
+      if (t.added_by) metaParts.push(t.added_by);
+      if (t.duration_ms != null) metaParts.push(fmtTime(t.duration_ms));
+      meta.textContent = metaParts.join(' · ');
+
+      info.append(title, meta);
+
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'q-act';
+      copyBtn.type = 'button';
+      copyBtn.title = 'Kopiraj link\n' + watchUrl(t.youtube_id);
+      copyBtn.textContent = '🔗';
+      copyBtn.onclick = (e) => { e.stopPropagation(); copyLink(t.youtube_id); };
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'q-act del';
+      delBtn.type = 'button';
+      delBtn.title = 'Ukloni iz reda';
+      delBtn.textContent = '✕';
+      delBtn.onclick = (e) => { e.stopPropagation(); send({ type: 'Remove', track_id: t.id }); };
+
+      row.append(num, img, info, copyBtn, delBtn);
+      list.appendChild(row);
+    });
+  }
+
+  function renderMembers() {
+    $('btn-members').textContent = `U sobi: ${members.length}`;
+    const panel = $('members-panel');
+    panel.textContent = '';
+    members.forEach((m) => {
+      const chip = document.createElement('div');
+      chip.className = 'member-chip';
+      const dot = document.createElement('span');
+      dot.className = 'dot ' + (m.sync && m.sync.loading ? 'warn' : 'good');
+      const name = document.createElement('span');
+      name.textContent = m.name + (me && m.id === me.id ? ' (ti)' : '');
+      chip.append(dot, name);
+      panel.appendChild(chip);
+    });
+  }
+
+  function showConnectError(msg) {
+    const el = $('connect-err');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  function toast(text, isErr) {
+    const box = $('toasts');
+    const el = document.createElement('div');
+    el.className = 'toast' + (isErr ? ' err' : '');
+    el.textContent = text;
+    box.appendChild(el);
+    setTimeout(() => { el.remove(); }, 4200);
+  }
+
+  // UI event handlers
+  $('connect-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const r = $('inp-room').value.trim();
+    const n = $('inp-name').value.trim();
+    const p = $('inp-pass').value;
+    if (!r || !n) {
+      showConnectError('Popuni sobu i nadimak.');
+      return;
+    }
+    localStorage.setItem('st_room', r);
+    localStorage.setItem('st_name', n);
+    creds = { room: r, name: n, password: p };
+    manualLeave = false;
+    connect();
+  });
+
+  $('btn-leave').addEventListener('click', () => {
+    manualLeave = true;
+    joined = false;
+    clearUnpause();
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    send({ type: 'Leave' });
+    if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+    if (playerReady && player) { try { player.stopVideo(); } catch (_) {} }
+    room = null;
+    loadedVideoId = null;
+    appliedVersion = null;
+    $('room-screen').classList.add('hidden');
+    $('connect-screen').classList.remove('hidden');
+  });
+
+  $('btn-members').addEventListener('click', () => {
+    $('members-panel').classList.toggle('hidden');
+  });
+
+  $('btn-unblock').addEventListener('click', () => {
+    $('autoplay-banner').classList.add('hidden');
+    if (playerReady && player) {
+      try {
+        player.unMute();
+        player.setVolume(volume);
+        player.playVideo();
+      } catch (_) {}
+    }
+  });
+
+  $('btn-play').addEventListener('click', () => {
+    if (!room) return;
+    if (room.playback.status === 'Playing' || room.waiting_for_ready) {
+      send({ type: 'Pause' });
+    } else {
+      send({ type: 'Play' });
+    }
+  });
+
+  $('btn-prev').addEventListener('click', () => {
+    if (room) send({ type: 'Previous', version: room.playback.version });
+  });
+
+  $('btn-next').addEventListener('click', () => {
+    if (room) send({ type: 'Next', version: room.playback.version });
+  });
+
+  $('btn-copy-cur').addEventListener('click', () => {
+    const t = currentTrack();
+    if (t) copyLink(t.youtube_id);
+  });
+
+  const seekSlider = $('seek-slider');
+  seekSlider.addEventListener('input', () => {
+    seekingSlider = true;
+    $('time-cur').textContent = fmtTime(Number(seekSlider.value));
+  });
+  seekSlider.addEventListener('change', () => {
+    const targetMs = Math.max(0, Math.round(Number(seekSlider.value)));
+    seekingSlider = false;
+    seekHold = { targetMs, at: performance.now() };
+    send({ type: 'Seek', position_ms: targetMs });
+  });
+
+  $('vol-slider').addEventListener('input', (e) => {
+    volume = Number(e.target.value);
+    $('vol-pct').textContent = volume + '%';
+    localStorage.setItem('st_vol', String(volume));
+    if (playerReady && player) {
+      try { player.setVolume(volume); } catch (_) {}
+    }
+  });
+
+  $('add-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const inp = $('inp-link');
+    const raw = inp.value.trim();
+    if (!raw) return;
+    const id = parseYoutubeVideoId(raw);
+    if (!id) {
+      toast('Nalepi ispravan YouTube link (youtube.com ili youtu.be).', true);
+      return;
+    }
+    send({ type: 'Add', url: watchUrl(id) });
+    inp.value = '';
+  });
+})();
+</script>
+</body>
+</html>
