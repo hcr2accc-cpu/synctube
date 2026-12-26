@@ -547,6 +547,7 @@ class Engine(
         recsError = null
         library.clearHistory()
         historyChanged()
+        mixesChanged()
         publish()
     }
 

@@ -167,7 +167,7 @@ pub fn is_login_source(id: &str) -> bool {
 enum Login {
     /// Use it when set; if reading it fails, run again without it.
     Auto,
-    /// Never (updates, version).
+    /// Never (updates, version, search, and mixes so history/recommendations stay local).
     Off,
     /// Only with it, and no fallback (the login check).
     Required,
@@ -573,7 +573,9 @@ impl Resolver {
             let url = format!("{target}&hl=en");
             tokio::task::spawn_blocking(move || playlist_counts(&url))
         });
-        let json = self.run(&args, SEARCH_TIMEOUT).await?;
+        // Search runs without the YouTube login so results stay unpersonalized
+        // and SyncTube queries are not tied to the user's YouTube account history.
+        let json = self.run_login(&args, SEARCH_TIMEOUT, Login::Off).await?;
         let v: Value =
             serde_json::from_str(&json).map_err(|_| strings::SEARCH_FAILED.to_string())?;
         if !playlists {
@@ -611,8 +613,10 @@ impl Resolver {
                 .collect());
         }
         let _permit = self.background.acquire().await;
+        // Mixes run without the YouTube login so recommendations and radio are
+        // driven strictly by local SyncTube history, not the user's YouTube account.
         let json = self
-            .run(
+            .run_login(
                 &[
                     "--flat-playlist",
                     "-J",
@@ -622,6 +626,7 @@ impl Resolver {
                     &format!("{}&list=RD{youtube_id}", watch_url(youtube_id)),
                 ],
                 SEARCH_TIMEOUT,
+                Login::Off,
             )
             .await?;
         let v: Value =
@@ -682,6 +687,9 @@ impl Resolver {
             Some(p) => vec!["--cookies", p.as_str()],
             None => vec!["--cookies-from-browser", browser.as_str()],
         };
+        // Never add resolved songs to the user's YouTube watch history, even if
+        // a global yt-dlp config enables --mark-watched.
+        with.push("--no-mark-watched");
         // Signed in, YouTube's streams need its JavaScript challenges solved.
         let js = self.js_runtime().map(|rt| rt.arg());
         if let Some(js) = &js {

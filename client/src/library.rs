@@ -153,6 +153,9 @@ struct History {
 struct CachedMix {
     at_unix: u64,
     songs: Vec<Song>,
+    /// True when fetched without a YouTube login (old caches without this flag
+    /// may hold account-personalized mixes and are ignored).
+    anonymous: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -395,12 +398,12 @@ impl Library {
         }
     }
 
-    /// A mix looked up not long ago.
+    /// A mix looked up not long ago (only anonymous, non-account mixes).
     pub fn cached_mix(&self, youtube_id: &str, now: u64) -> Option<Vec<Song>> {
         self.mixes
             .mixes
             .get(youtube_id)
-            .filter(|m| m.at_unix <= now && now - m.at_unix < MIX_TTL_SECS)
+            .filter(|m| m.anonymous && m.at_unix <= now && now - m.at_unix < MIX_TTL_SECS)
             .map(|m| m.songs.clone())
     }
 
@@ -412,6 +415,7 @@ impl Library {
             CachedMix {
                 at_unix: now,
                 songs,
+                anonymous: true,
             },
         );
         let m = &mut self.mixes.mixes;
@@ -1138,6 +1142,18 @@ mod tests {
         assert!(l.cached_mix(&id(1), NOW + 4 * DAY).is_none());
         // The mix told the heard song's channel.
         assert_eq!(l.history.songs[&id(1)].channel.as_deref(), Some("ch"));
+    }
+
+    #[test]
+    fn legacy_non_anonymous_cached_mixes_are_ignored() {
+        let mut l = Library::default();
+        l.mixes = serde_json::from_str(&format!(
+            r#"{{"mixes":{{"{}":{{"at_unix":{NOW},"songs":[{{"youtube_id":"{}","title":"S"}}]}}}}}}"#,
+            id(1),
+            id(2)
+        ))
+        .unwrap();
+        assert!(l.cached_mix(&id(1), NOW + 60).is_none());
     }
 
     #[test]

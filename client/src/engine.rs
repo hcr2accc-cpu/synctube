@@ -1279,6 +1279,7 @@ impl Engine {
                 self.recs_error = None;
                 self.library.clear_history();
                 self.history_changed();
+                self.mixes_changed();
             }
             Command::DownloadSong(item) => {
                 self.enqueue_download(DownloadBatch::Single(item));
